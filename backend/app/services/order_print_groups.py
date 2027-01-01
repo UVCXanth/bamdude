@@ -39,6 +39,7 @@ from backend.app.schemas.print_groups import (
 )
 from backend.app.services import drukarmy_catalog, drukarmy_files, drukarmy_takes
 from backend.app.services.assembly import job as assembly_job
+from backend.app.services.assembly.components import component_for, component_key
 from backend.app.services.configuration_views import groups_by_product
 from backend.app.services.drukarmy_files import CopyState
 from backend.app.services.drukarmy_lists import version_key
@@ -63,6 +64,7 @@ from backend.app.services.product_composition import (
     is_assembled,
     one_name,
     part_called,
+    part_index,
     plate_key_counts,
     recipes_for_products,
 )
@@ -296,7 +298,13 @@ async def _linked_models(
         )
         .order_by(LibraryFile.id)
     )
+    indexes = {pid: part_index(ctx.parts_by_product[pid]) for pid in product_ids}
     for product_id, file in rows:
+        if file.file_hash and assembly_job.suffix(file.filename) == "stl":
+            for i in range(32):
+                component = indexes[product_id].get(component_key(file.file_hash, i))
+                if component is not None:
+                    out[product_id][component.id].append(file)
         part = part_called(ctx.parts_by_product[product_id], {_key(file.filename)})
         if part is not None:
             out[product_id][part.id].append(file)
@@ -377,6 +385,32 @@ def _entries(order: _Order, line: ProjectLine, part: ProductPart, figures: PartF
         lost = all(file.problem == "not_loaded" for entry in entries for file in entry.files)
         if not lost or order.choice(linked) is None:
             return entries
+    if (
+        order.take is not None
+        and order.take.line_id == line.id
+        and any(alias.startswith("bd-shell-") for alias in part.aliases or ())
+    ):
+        for row, _count in order.theirs:
+            if assembly_job.suffix(row.library_name) != "stl":
+                continue
+            copies = order.copies.get(row.id, {})
+            chosen = order.choice(
+                copy.file for copy in copies.values() if copy.file and component_for(part, copy.file.file_hash)
+            )
+            if chosen is not None:
+                entry = _Entry(figures, left, part.print_params)
+                newer = any(copy.newer for copy in copies.values() if copy.file is chosen)
+                entry.files.append(
+                    order.of(
+                        chosen,
+                        wanted,
+                        drukarmy_file=row.id,
+                        newer=newer,
+                        component=component_for(part, chosen.file_hash),
+                    )
+                )
+                entry.models.append(chosen)
+                return [entry]
     if not linked:
         # Of what stands only in a ready 3MF there is nothing to assemble a project of, and nothing is missing.
         made = any(makes.parts.get(part.id) for makes in order.makes[line.product_id] if makes.file.id in order.ready)
@@ -386,7 +420,7 @@ def _entries(order: _Order, line: ProjectLine, part: ProductPart, figures: PartF
     if chosen is None:
         entry.files.append(PrintGroupFile(count=wanted, problem="hidden"))
     else:
-        entry.files.append(order.of(chosen, wanted))
+        entry.files.append(order.of(chosen, wanted, component=component_for(part, chosen.file_hash)))
         entry.models.append(chosen)
     return [entry]
 

@@ -12,6 +12,7 @@ import type {
   BedType,
   PresetRef,
   RelayoutRequest,
+  StlComponent,
 } from '../../api/client';
 import type { SlicerKind } from '../../hooks/useSlicerHealth';
 import type { ProcessOption } from '../../types/slicerSettings';
@@ -91,6 +92,7 @@ export const ORIENTATIONS: AssemblyOrientation[] = ['as_is', 'x+90', 'x-90', 'y+
 export const ROTATION_STEPS: AssemblyRotationStep[] = [-1, 0, 180, 90, 45, 15, 5];
 
 export interface PartRow {
+  component?: StlComponent;
   /** Absent on a re-layout: the parts are the stored ones, in their stored order. */
   fileId?: number;
   name: string;
@@ -278,8 +280,8 @@ export function validate(form: AssembleForm, nozzles: LayerReach[] = []): FormIs
   } else if (totalCopies(form) > MAX_COPIES) {
     issues.push('copies');
   }
-  // The Library asks both before it opens the window.
-  if (form.productId !== undefined) {
+  // A split can add rows even after the Library checked its original selection.
+  if (form.productId !== undefined || form.parts.some((part) => part.component)) {
     if (form.parts.length > MAX_PARTS) issues.push('files');
     else if (sourceBytes(form.parts) > MAX_SOURCE_BYTES) issues.push('size');
   }
@@ -317,6 +319,7 @@ export function toRequest(form: AssembleForm, slicer: SlicerKind | null = null):
   return {
     parts: form.parts.map((part) => ({
       ...(part.fileId !== undefined ? { file_id: part.fileId } : {}),
+      ...(part.component ? { component: part.component } : {}),
       quantity: part.fill ? 1 : part.quantity,
       fill: part.fill,
       orientation: part.orientation,

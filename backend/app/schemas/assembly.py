@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
@@ -17,7 +17,40 @@ MAX_SOURCE_BYTES = 200 * 1024 * 1024
 Orientation = Literal["as_is", "x+90", "x-90", "y+90", "y-90", "x180"]
 
 
+ComponentName = Annotated[str, Field(min_length=1, max_length=100, pattern=r"^[^\x00-\x1f/\\]+$")]
+Digest = Annotated[str, Field(pattern="^[0-9a-f]{64}$")]
+
+
+class AssemblyComponent(BaseModel):
+    sha256: Digest
+    index: int = Field(ge=0, lt=32)
+    name: ComponentName
+
+
+class StlShell(BaseModel):
+    index: int = Field(ge=0, lt=32)
+    faces: int = Field(gt=0)
+    closed: bool
+    size: tuple[float, float, float]
+    preview: str = Field(max_length=6500, pattern="^[a-zA-Z0-9+/]+=*$")
+
+
+class StlInspection(BaseModel):
+    sha256: Digest
+    components: list[StlShell] = Field(min_length=1, max_length=32)
+
+
+class OrderSplit(BaseModel):
+    sha256: Digest
+    project_id: int
+    line_id: int
+    product_id: int
+    part_id: int
+    names: list[ComponentName] = Field(min_length=2, max_length=32)
+
+
 class AssemblyPart(BaseModel):
+    component: AssemblyComponent | None = None
     file_id: int | None = None  # required for a new assembly; ignored on a re-layout (the record's order is used)
     quantity: int = Field(1, ge=1, le=MAX_COPIES)
     fill: bool = False  # as many copies as one plate takes, on a plate of its own

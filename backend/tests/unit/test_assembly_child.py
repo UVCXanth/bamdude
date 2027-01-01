@@ -412,3 +412,44 @@ def test_the_solvers_temporary_files_go_with_the_job(tmp_path, monkeypatch):
     monkeypatch.setattr(assembly_child, "run", lambda *a: seen.append(tempfile.gettempdir()) or {"outcome": "ok"})
     assert assembly_child.main() == 0
     assert [Path(p) for p in seen] == [tmp_path.resolve()]
+
+
+def test_inspect_then_pack_stl_components(tmp_path):
+    import numpy as np
+    import trimesh
+
+    one = trimesh.creation.box([50, 40, 20])
+    two = trimesh.creation.box([50, 40, 8]).apply_translation([0, 50, 60])
+    raw = (one + two).export(file_type="stl")
+    stage(tmp_path, [("Case", 2), ("Cap", 2, "x+90")], [_printer("p", 180)], raw=raw)
+    job = tmp_path / "job.json"
+    data = json.loads(job.read_bytes())
+    job.write_text(json.dumps({"mode": "inspect_stl"}))
+    result = run(tmp_path)
+    assert [s["size"] for s in result["components"]] == [[50, 40, 20], [50, 40, 8]]
+    assert all(s["closed"] and s["preview"] for s in result["components"])
+    for i, spec in enumerate(data["parts"]):
+        spec["component_index"] = i
+        data["sources"][i]["member"] = "src/0.stl"
+    job.write_text(json.dumps(data))
+    result = run(tmp_path)
+    assert result["outcome"] == "ok"
+    made = _project(tmp_path, result["printers"][0]["files"][0]["member"])
+    assert [o.name for o in made.objects] == ["Case", "Cap"]
+    assert len(made.instances) == 4
+    assert {(inst.object, inst.plate) for inst in made.instances} == {(0, 0), (1, 1)}
+    assert [plate["counts"] for plate in result["printers"][0]["plates"]] == [{"0": 2}, {"1": 2}]
+    assert [np.ptp(o.vertices, axis=0).tolist() for o in made.objects] == [[50, 40, 20], [50, 8, 40]]
+    assert (tmp_path / "src/0.stl").read_bytes() == raw
+
+
+def test_shell_limit_and_single_shell(tmp_path):
+    import trimesh
+
+    cube = trimesh.creation.box()
+    stage(tmp_path, [("one", 1)], [_printer("p", 180)], raw=cube.export(file_type="stl"))
+    (tmp_path / "job.json").write_text(json.dumps({"mode": "inspect_stl"}))
+    assert len(run(tmp_path)["components"]) == 1
+    many = trimesh.util.concatenate([cube.copy().apply_translation([i * 2, 0, 0]) for i in range(33)])
+    (tmp_path / "src/0.stl").write_bytes(many.export(file_type="stl"))
+    assert run(tmp_path)["why"] == "too_many_components"

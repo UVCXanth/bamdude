@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 
 from backend.tests.integration.assembly_bench import Bench, bench, joined  # noqa: F401
@@ -28,7 +30,12 @@ async def assembled(bench: Bench, group: dict, kits: int):  # noqa: F811
     """What the window of the group sends, untouched but for the kits; the project it made."""
     body = {
         "parts": [
-            {"file_id": file["library_file_id"], "part_id": part["part_id"], "quantity": file["count"] * kits}
+            {
+                "file_id": file["library_file_id"],
+                "part_id": part["part_id"],
+                "quantity": file["count"] * kits,
+                **({"component": file["component"]} if file.get("component") else {}),
+            }
             for part in group["parts"]
             for file in part["files"]
         ],
@@ -93,3 +100,55 @@ async def test_an_ordinary_product_with_models_outside_its_folder(bench: Bench, 
     plan = await shop.plan()
     assert plan.unsatisfiable == [] and [row.count for row in plan.rows] == [5]
     assert await shop.parts() == ["body", "lid"]
+
+
+async def test_split_an_imported_stl_into_a_kit_and_separate_plates(bench: Bench):  # noqa: F811
+    import trimesh
+    from platenest.bambu3mf import read_project
+
+    shop = bench.shop
+    maker = await shop.person("maker")
+    file = await bench.mesh("assembly.stl", join=False)
+    body = trimesh.creation.box((40, 26, 10))
+    lid = trimesh.creation.box((24, 15, 5)).apply_translation((48, 0, 0))
+    raw = (body + lid).export(file_type="stl")
+    (bench.root / file.file_path).write_bytes(raw)
+    file.file_size, file.file_hash = len(raw), hashlib.sha256(raw).hexdigest()
+    source = await shop.theirs("assembly.stl", shop.body, FINE)
+    await shop.copy(source, maker, file)
+    take = await shop.taken(maker, [(source, 1)])
+    (before,) = await groups_of(bench, shop.order.id)
+    assert [(p["name"], p["per"]) for p in before["parts"]] == [("body", 1)]
+
+    path = f"{API}/library/files/{file.id}/stl-components"
+    preview = await bench.client.get(path)
+    assert preview.status_code == 200, preview.text
+    assert [p["size"] for p in preview.json()["components"]] == [[40, 26, 10], [24, 15, 5]]
+    confirmed = await bench.client.post(
+        f"{path}/order",
+        json={
+            "sha256": preview.json()["sha256"],
+            "project_id": shop.order.id,
+            "line_id": shop.line.id,
+            "product_id": shop.product.id,
+            "part_id": shop.body.id,
+            "names": ["Case", "Short cover"],
+        },
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    (group,) = await groups_of(bench, shop.order.id)
+    assert [(p["name"], p["per"], p["left"]) for p in group["parts"]] == [
+        ("Case", 1, 10),
+        ("Short cover", 1, 10),
+    ]
+    project = await assembled(bench, group, 1)
+    data = (bench.root / project.file_path).read_bytes()
+    packed = read_project(data)
+    assert [obj.name for obj in packed.objects] == ["Case", "Short cover"]
+    assert sorted(instance.plate for instance in packed.instances) == [0, 1]
+    relaid = await bench.relayout(project.id, 2)
+    (file_again,) = await bench.made(relaid)
+    updated = read_project((bench.root / file_again.file_path).read_bytes())
+    assert sorted(instance.plate for instance in updated.instances) == [0, 1]
+    assert take.asked == take.reserved == 10
+    assert (bench.root / file.file_path).read_bytes() == raw

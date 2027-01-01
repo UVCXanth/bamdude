@@ -4,6 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from backend.app.schemas.assembly import AssemblyComponent
 from backend.app.schemas.part_image import PartImageRef
 from backend.app.schemas.product import PartPrintParams
 
@@ -18,6 +19,7 @@ class PrintGroupFile(BaseModel):
 
     #: None beside every problem but the two of a STEP file.
     library_file_id: int | None = None
+    component: AssemblyComponent | None = None
     #: None when the reader may not know it.
     name: str | None = None
     #: ``drukarmy_files.id``, of a file DrukArmy gave.

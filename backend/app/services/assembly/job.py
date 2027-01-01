@@ -278,27 +278,66 @@ async def _prepare_rows(plan: Plan) -> tuple[list[Row], list]:
     return rows, snapshots
 
 
+def _copy_source(source: Source, destination: Path) -> None:
+    # the row was chosen by its hash; an external file may have changed on its share since the last scan
+    digest, copied = hashlib.sha256(), 0
+    with source.path.open("rb") as reader, destination.open("wb") as writer:
+        while block := reader.read(1024 * 1024):
+            copied += len(block)
+            if copied > MAX_SOURCE_BYTES:
+                raise ValueError("source larger than the request allowed")
+            digest.update(block)
+            writer.write(block)
+    if source.proof.sha256 and digest.hexdigest() != source.proof.sha256:
+        raise SourceChanged(source.name)
+
+
+async def inspect_stl(source: Source):
+    """Use the same disposable child and the same snapshot proof as packing. Never publish a preview."""
+    from backend.app.schemas.assembly import StlInspection
+
+    staging = assembly_staging()
+    if staging is None:
+        raise HTTPException(503, "Assembly service unavailable")
+    root = staging / f"inspect-{uuid.uuid4().hex}"
+
+    def stage():
+        (root / "src").mkdir(parents=True)
+        _copy_source(source, root / "src/0.stl")
+        (root / "job.json").write_text('{"mode":"inspect_stl"}', encoding="utf-8")
+
+    try:
+        await disk(stage)
+        result = await run_assembly(root, job_id=0, timeout_s=60)
+        return StlInspection(sha256=source.proof.sha256, components=result["components"])
+    except SourceChanged:
+        raise HTTPException(409, {"code": "source_changed"}) from None
+    except AssemblyFailed as error:
+        code = 503 if error.outcome in ("busy", "unavailable") else 422
+        raise HTTPException(code, "Cannot inspect this STL") from None
+    except (ValueError, OSError, KeyError):
+        raise HTTPException(422, "Cannot inspect this STL") from None
+    finally:
+        await disk(shutil.rmtree, root, True)
+
+
 def _stage(root: Path, plan: Plan, rows: list[Row]) -> None:
     """Step 2, in a worker thread: the job's private directory."""
     (root / "src").mkdir(parents=True)
     sources = []
+    staged = {}
     for index, source in enumerate(plan.sources):
+        if source.proof.id in staged:
+            sources.append({"member": staged[source.proof.id], "format": source.fmt})
+            continue
         # a STEP file goes to the service's converter, and the packer is told the mesh that will be left there
         cad = source.fmt in CAD_FORMATS
         member = f"step/{index}/input.step" if cad else f"src/{index}.{source.fmt}"
         if cad:
             (root / "step" / str(index)).mkdir(parents=True)
-        # the row was chosen by its hash; an external file may have changed on its share since the last scan
-        digest, copied = hashlib.sha256(), 0
-        with source.path.open("rb") as reader, (root / member).open("wb") as writer:
-            while block := reader.read(1024 * 1024):
-                copied += len(block)
-                if copied > MAX_SOURCE_BYTES:
-                    raise ValueError("source larger than the request allowed")
-                digest.update(block)
-                writer.write(block)
-        if source.proof.sha256 and digest.hexdigest() != source.proof.sha256:
-            raise SourceChanged(source.name)
+        _copy_source(source, root / member)
+        if not cad:
+            staged[source.proof.id] = member
         sources.append(
             {"member": f"step/{index}/mesh.stl", "format": "stl"} if cad else {"member": member, "format": source.fmt}
         )

@@ -4,6 +4,8 @@ Thanks to @mikeburbey also for [PR #174](https://github.com/kainpl/bamdude/pull/
 
 ### Added
 
+- **Split an STL into named parts when preparing a PrintArmy order.** If a model contains several closed solids, **Assemble project** offers to split it. Preview and name the parts, then confirm the change to that order's kit. Each solid gets its own plates and keeps its copy count per kit. The original STL and the quantity taken from PrintArmy are kept.
+
 - **Your own BamDude can be opened from the internet through BamDude Cloud**, with the list of what may be done from there and no live video. The switch appears in Settings → Network → *Cloud Link* once BamDude Cloud offers it, and is turned on only at home.
 - **Installing an update has a right of its own.** `updates:apply` can be given without the rest of the settings; the groups that could install updates keep it.
 - **Print parcel labels through BamDude Bridge on Windows.** Approve each printer separately, choose it in a dispatch note’s print profile, then confirm the document and number of copies. If BamDude does not learn whether a label came out, it says so and never prints it a second time by itself. Needs a BamDude Bridge that knows Windows printers. Thanks to @UVCXanth for [PR #198](https://github.com/kainpl/bamdude/pull/198).

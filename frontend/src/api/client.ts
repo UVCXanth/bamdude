@@ -4135,6 +4135,7 @@ export type PrintGroupState = 'no_plate' | 'assembled' | 'sliced';
 
 /** A model a part is assembled of; `null` for its number and name – this person may not see it, or it is not here. */
 export interface PrintGroupFile {
+  component?: StlComponent | null;
   library_file_id: number | null;
   name: string | null;
   /** `DrukArmyOrderFile.id`, of a file DrukArmy gave. */
@@ -8567,7 +8568,26 @@ export interface SliceJobState {
 export type AssemblyOrientation = 'as_is' | 'x+90' | 'x-90' | 'y+90' | 'y-90' | 'x180';
 export type AssemblyRotationStep = -1 | 0 | 5 | 15 | 45 | 90 | 180;
 
+/** The index is valid only for these exact STL bytes. */
+export interface StlComponent {
+  sha256: string;
+  index: number;
+  name: string;
+}
+
+interface StlInspection {
+  sha256: string;
+  components: {
+    index: number;
+    size: [number, number, number];
+    faces: number;
+    closed: boolean;
+    preview: string;
+  }[];
+}
+
 export interface AssemblyPart {
+  component?: StlComponent;
   /** Required for a new assembly; absent on a re-layout (the stored order is used). */
   file_id?: number;
   quantity: number;
@@ -19996,6 +20016,18 @@ export const api = {
   getSliceJob: (jobId: number) =>
     request<SliceJobState>(`/slice-jobs/${jobId}`),
   // "Assemble project" — dense layout of STL / OBJ models into project 3MFs, no slicer involved.
+  inspectStl: (fileId: number, signal: AbortSignal) =>
+    request<StlInspection>(`/library/files/${fileId}/stl-components`, { signal }),
+  splitOrderStl: (fileId: number, body: {
+    project_id: number;
+    line_id: number;
+    product_id: number;
+    part_id: number;
+    sha256: string;
+    names: string[];
+  }) => request<{ part_ids: number[] }>(`/library/files/${fileId}/stl-components/order`, {
+    method: 'POST', body: JSON.stringify(body),
+  }),
   assembleProject: (body: AssemblyRequest) =>
     request<SliceJobEnqueueResponse>('/library/assemble', { method: 'POST', body: JSON.stringify(body) }),
   relayoutFile: (fileId: number, body: RelayoutRequest) =>

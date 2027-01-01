@@ -56,6 +56,17 @@ describe('the parts', () => {
     expect(rowsToAdd(made, orderForm(made))).toEqual([]);
   });
 
+  it('reopens two parts of the same STL with their original indexes and independently addable rows', () => {
+    const components = ['body', 'cap'].map((name, index) => ({ name, index, sha256: 'f'.repeat(64) }));
+    const split = of(printGroup(components.map((component, index) => groupPart(5 + index, component.name, {
+      files: [groupFile(10, { name: 'assembly.stl', component })],
+    }))));
+    const form = orderForm(split);
+    expect(names(form)).toEqual(['body', 'cap']);
+    expect(form.parts.map((row) => row.component)).toEqual(components);
+    expect(rowsToAdd(split, { ...form, parts: form.parts.slice(1) })).toEqual([form.parts[0]]);
+  });
+
   it('no part without a plate has a file: the rest stand, so that there is something to assemble', () => {
     const lost = of(
       printGroup([

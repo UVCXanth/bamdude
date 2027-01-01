@@ -24,6 +24,7 @@ import sys
 import tempfile
 import time
 import uuid
+from dataclasses import replace
 from pathlib import Path
 
 MAX_TRIANGLES = 2_000_000  # per source mesh
@@ -89,6 +90,41 @@ def _load_mesh(path: Path, fmt: str):
     return np.asarray(mesh.vertices, dtype=np.float64), np.asarray(mesh.faces, dtype=np.int64)
 
 
+def _components(path: Path):
+    """Edge-connected faces, ordered by the first triangle in the source. Never repair or discard faces."""
+    import numpy as np
+    import trimesh
+
+    vertices, faces = _load_mesh(path, "stl")
+    mesh = trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
+    labels = trimesh.graph.connected_component_labels(mesh.face_adjacency, node_count=len(faces))
+    if int(labels.max()) >= 32:
+        raise _Stop("failed", "too_many_components")
+    groups = [np.flatnonzero(labels == i) for i in range(int(labels.max()) + 1)]
+    groups.sort(key=lambda indices: indices[0])
+    shells = mesh.submesh(groups, repair=False, only_watertight=False)
+    if len(shells) != len(groups) or sum(len(shell.faces) for shell in shells) != len(faces):
+        raise _Stop("failed", "unreadable_mesh")
+    return shells
+
+
+def _thumbnail(shell) -> str:
+    """A small oblique silhouette, with no model data or user strings crossing the worker boundary."""
+    import base64
+
+    import cv2
+    import numpy as np
+
+    xy = shell.vertices @ np.array([[1, 0.32], [-0.6, 0.54], [0, -1]])
+    xy -= xy.min(axis=0)
+    size = xy.max(axis=0)
+    pixels = np.rint((xy - size / 2) * (58 / max(1e-8, size.max())) + 32).astype(np.int32)
+    image = np.zeros((64, 64), np.uint8)
+    for triangle in pixels[shell.faces]:
+        cv2.fillConvexPoly(image, triangle, 255)
+    return base64.b64encode(cv2.imencode(".png", image)[1]).decode("ascii")
+
+
 def _load_parts(root: Path, job: dict) -> list[tuple]:
     """``[(vertices, triangles)]`` in part order, oriented and on the bed."""
     import numpy as np
@@ -109,9 +145,22 @@ def _load_parts(root: Path, job: dict) -> list[tuple]:
     else:
         if len(job["sources"]) != len(parts_spec):
             raise _Stop("failed", "bad_job")
+        components = {}
         for index, source in enumerate(job["sources"]):
             try:
-                meshes[index] = _load_mesh(_inside(root, source["member"]), source["format"])
+                path = _inside(root, source["member"])
+                which = parts_spec[index].get("component_index")
+                if which is None:
+                    meshes[index] = _load_mesh(path, source["format"])
+                    continue
+                if path not in components:
+                    components[path] = _components(path)
+                shells = components[path]
+                if not 0 <= which < len(shells) or len(shells) < 2 or not all(s.is_volume for s in shells):
+                    raise _Stop("failed", "unreadable_mesh")
+                meshes[index] = (shells[which].vertices, shells[which].faces)
+            except _Stop:
+                raise
             except OverflowError:
                 bad = [{"index": index, "name": parts_spec[index]["name"], "reason": "mesh_too_large"}]
                 raise _Stop("failed", "mesh_too_large", bad) from None
@@ -136,7 +185,7 @@ def _pack_printer(
     search_seconds: float = 0,
 ) -> dict:
     import cv2
-    from platenest import Cancelled, Options, Part, Zone, pack, render_plate
+    from platenest import Cancelled, Options, PackResult, Part, Zone, pack, render_plate
     from platenest.bambu3mf import Instance, MeshObject, write_project
 
     from backend.app.services.assembly import record as rec
@@ -164,7 +213,6 @@ def _pack_printer(
         for (v, t), spec in zip(meshes, specs, strict=True)
     ]
     areas = [tuple(map(tuple, polygon)) for polygon in zone_spec.get("corners", [])]
-    corners = Corners(parts, areas) if areas else None
 
     last = [0.0]
 
@@ -203,46 +251,48 @@ def _pack_printer(
         return (root / "cancel").exists()
 
     long_search = layout.get("long_search", False)
-    search_started = time.monotonic()
 
-    def lay(bed, stop, finish=lambda: False, watch=progress):
-        if not long_search:
-            return pack(parts, bed, options, progress=progress, cancel=stop)
-        from platenest import optimize
+    def lay_group(group_parts, search_seconds):
+        corners = Corners(group_parts, areas) if areas else None
+        search_started = time.monotonic()
 
-        return optimize(
-            parts,
-            bed,
-            options,
-            seconds=max(0.0, search_started + search_seconds - time.monotonic()),
-            free_rotation=layout["rotation_step"] == -1,
-            progress=watch,
-            cancel=stop,
-            finish=lambda: (root / "finish").exists() or finish(),
-        )
+        def lay(bed, stop, finish=lambda: False, watch=progress):
+            if not long_search:
+                return pack(group_parts, bed, options, progress=progress, cancel=stop)
+            from platenest import optimize
 
-    best, around = None, False
+            return optimize(
+                group_parts,
+                bed,
+                options,
+                seconds=max(0.0, search_started + search_seconds - time.monotonic()),
+                free_rotation=layout["rotation_step"] == -1,
+                progress=watch,
+                cancel=stop,
+                finish=lambda: (root / "finish").exists() or finish(),
+            )
 
-    def watch(p) -> None:
-        nonlocal best, around
-        if corners is not None and p.best is not best:
-            best, around = p.best, corners.any_around(p.best)
-        progress(p)
+        best, around = None, False
 
-    def lay_again(bed):
-        """The whole job on another bed, or None when that takes over half of the time the job has left."""
-        left = float("inf") if deadline_ns is None else (deadline_ns - time.monotonic_ns()) / 1e9
-        until = time.monotonic() + left / 2 / (len(job["printers"]) - index)
-        try:
-            return lay(bed, lambda: cancel() or time.monotonic() > until)
-        except Cancelled:
-            if cancel():
-                raise
-            return None
-        except ValueError:  # the first layout is good without this one
-            return None
+        def watch(p) -> None:
+            nonlocal best, around
+            if corners is not None and p.best is not best:
+                best, around = p.best, corners.any_around(p.best)
+            progress(p)
 
-    try:
+        def lay_again(bed):
+            """The whole job on another bed, or None when that takes over half of the time the job has left."""
+            left = float("inf") if deadline_ns is None else (deadline_ns - time.monotonic_ns()) / 1e9
+            until = time.monotonic() + left / 2 / (len(job["printers"]) - index)
+            try:
+                return lay(bed, lambda: cancel() or time.monotonic() > until)
+            except Cancelled:
+                if cancel():
+                    raise
+                return None
+            except ValueError:  # the first layout is good without this one
+                return None
+
         # A copy that stands around a blocked corner has to go. When the best layout of the long search still has one
         # after half of its time, the other half is for the search on another bed.
         half = search_started + search_seconds / 2
@@ -251,6 +301,29 @@ def _pack_printer(
             result = corners.clear(
                 result, zone, options.fill_limit, lambda some: pack(some, zone, options, cancel=cancel), lay_again
             )
+        return result
+
+    # Keep each selected solid on its own plates, including when all would fit together.
+    separate = [i for i, spec in enumerate(specs) if spec.get("separate") or "component_index" in spec]
+    together = [i for i in range(len(parts)) if i not in separate]
+    groups = ([together] if together else []) + [[i] for i in separate]
+    try:
+        if len(groups) == 1:
+            result = lay_group(parts, search_seconds)
+        else:
+            plates_done, placements, rejected, fills, limited = 0, [], [], {}, set()
+            search_end = time.monotonic() + search_seconds
+            for index_in_groups, group in enumerate(groups):
+                share = max(0.0, search_end - time.monotonic()) / (len(groups) - index_in_groups)
+                packed = lay_group([parts[i] for i in group], share)
+                placements.extend(
+                    replace(p, part=group[p.part], plate=p.plate + plates_done) for p in packed.placements
+                )
+                rejected.extend(replace(r, part=group[r.part]) for r in packed.rejected)
+                fills.update({group[i]: count for i, count in packed.fill_counts.items()})
+                limited.update(group[i] for i in packed.fill_limited)
+                plates_done += packed.plate_count
+            result = PackResult(plates_done, tuple(placements), tuple(rejected), fills, frozenset(limited))
     except Cancelled:
         raise _Stop("canceled", "cancel") from None
     except ValueError:
@@ -282,7 +355,10 @@ def _pack_printer(
         set_id=uuid.uuid4().hex,
         base_name=job["base_name"],
         # the meshes written below are already oriented, so a later re-layout starts from "as_is"
-        parts=tuple(rec.PartInput(s["name"], int(s["quantity"]), bool(s["fill"]), "as_is") for s in specs),
+        parts=tuple(
+            rec.PartInput(s["name"], int(s["quantity"]), bool(s["fill"]), "as_is", i in separate)
+            for i, s in enumerate(specs)
+        ),
         printer=rec.PrinterInput(**printer["record_printer"]),
         layout=rec.LayoutInput(
             float(layout["spacing"]),
@@ -353,6 +429,22 @@ def run(root: Path, deadline_ns: int | None = None) -> dict:
             raise _Stop("failed", "bad_job")
         try:
             job = json.loads(raw)
+            if job["mode"] == "inspect_stl":
+                shells = _components(_inside(root, "src/0.stl"))
+                return {
+                    "outcome": "ok",
+                    "why": "",
+                    "components": [
+                        {
+                            "index": i,
+                            "size": s.extents.tolist(),
+                            "faces": len(s.faces),
+                            "closed": bool(s.is_volume),
+                            "preview": _thumbnail(s),
+                        }
+                        for i, s in enumerate(shells)
+                    ],
+                }
             if job["mode"] not in ("new", "relayout") or not job["printers"] or not job["parts"]:
                 raise ValueError
         except (ValueError, KeyError, TypeError):

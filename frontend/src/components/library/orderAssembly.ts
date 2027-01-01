@@ -6,6 +6,8 @@ import type { AssemblyProcessOverrides, LinePrintGroups, PartPrintParams, PrintF
 import { MAX_COPIES, initialForm, type AssembleForm, type PartRow } from './assembleForm';
 
 export interface OrderAssembly {
+  /** Given only where a person can change the order line and the product together. */
+  projectId?: number;
   orderCode: string;
   line: LinePrintGroups;
   group: PrintGroup;
@@ -25,7 +27,8 @@ function rowsOf(part: PrintGroupPart, line: LinePrintGroups, kits: number): Part
     if (file.problem !== null || file.library_file_id === null) return [];
     const row: PartRow = {
       fileId: file.library_file_id,
-      name: file.name ?? part.name,
+      name: file.component?.name ?? file.name ?? part.name,
+      ...(file.component ? { component: file.component } : {}),
       quantity: Math.max(1, line.mode === 'parts' ? file.count : file.count * kits),
       fill: false,
       orientation: 'as_is',
@@ -56,7 +59,10 @@ export const rowKey = (row: PartRow) => `${row.partId}:${row.fileId}`;
 /** The files of the group the form does not hold, as they would stand in it. */
 export function rowsToAdd({ line, group }: OrderAssembly, form: AssembleForm): PartRow[] {
   const held = new Set(form.parts.map(rowKey));
-  return group.parts.flatMap((part) => rowsOf(part, line, form.kits ?? 1)).filter((row) => !held.has(rowKey(row)));
+  // While the changed group is being fetched the old row must not return beside its components.
+  const split = new Set(form.parts.filter((row) => row.component).map((row) => row.fileId));
+  return group.parts.flatMap((part) => rowsOf(part, line, form.kits ?? 1))
+    .filter((row) => !held.has(rowKey(row)) && (row.component || !split.has(row.fileId)));
 }
 
 /** The file of a row is not here any more, by what the groups say now; a part that left the group says nothing. */

@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { BatchProcessPanel } from './BatchProcessPanel';
+import { SplitStlModal } from './SplitStlModal';
 import { NumberInput } from '../NumberInput';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { AlertTriangle, CheckCircle2, Cog, LayoutGrid, Loader2, Minus, Plus, Trash2, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Cog, LayoutGrid, Loader2, Minus, Plus, Split, Trash2, XCircle } from 'lucide-react';
 
 import {
   api,
@@ -358,6 +359,8 @@ function PartEditor({
   gone = false,
   onChange,
   onRemove,
+  onSplit,
+  componentCount,
 }: {
   part: PartRow;
   index: number;
@@ -365,6 +368,8 @@ function PartEditor({
   onChange: (next: PartRow) => void;
   /** Given where a part may leave the project: an order's, but its last one. */
   onRemove?: () => void;
+  onSplit?: () => void;
+  componentCount?: number;
 }) {
   const { t } = useTranslation();
   const clamp = (value: number) => Math.min(MAX_COPIES, Math.max(1, Math.round(value) || 1));
@@ -380,6 +385,19 @@ function PartEditor({
       <td role="cell" className="block w-full sm:table-cell sm:w-auto sm:py-2 sm:pr-2 text-sm text-white break-all">
         {part.name}
         {gone && <span className="block text-xs text-red-300">{t('prepare.gone')}</span>}
+        {onSplit && !gone && (
+          <button
+            type="button"
+            className="flex items-center gap-1 py-1 text-sm text-bambu-green hover:underline"
+            onClick={onSplit}
+            aria-label={t('fileManager.assemble.split.inspect', { name: part.name })}
+          >
+            <Split className="h-3.5 w-3.5" />
+            {componentCount === undefined
+              ? t('fileManager.assemble.split.action')
+              : t('fileManager.assemble.split.offer', { count: componentCount })}
+          </button>
+        )}
       </td>
       {part.perKit !== undefined && (
         <td role="cell" className="block sm:table-cell sm:py-2 sm:pr-2 text-sm text-bambu-gray whitespace-nowrap">
@@ -641,6 +659,7 @@ export function AssembleProjectModal({
   const [seeded, setSeeded] = useState(false);
   const [jobId, setJobId] = useState<number | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [splitting, setSplitting] = useState<number | null>(null);
   const [finished, setFinished] = useState<AssemblyJobState | null>(null);
 
   // A re-layout's form is the record's; a new one's first target gets its presets once they are listed.
@@ -951,6 +970,32 @@ export function AssembleProjectModal({
   const setPart = (index: number, next: PartRow) =>
     update((current) => ({ ...current, parts: current.parts.map((part, i) => (i === index ? next : part)) }));
 
+  const source = splitting === null ? undefined : form?.parts[splitting];
+  const canSplit = !relayout && !submit.isPending && (!order || (order.projectId !== undefined && order.line.mode === 'product'));
+  const stlSources = Array.from(new Set((form?.parts ?? []).flatMap((part) =>
+    !part.component && part.fileId !== undefined && /\.stl$/i.test(part.name) ? [part.fileId] : [],
+  )));
+  const offers = useQuery({
+    queryKey: ['order-stl-offers', order?.projectId, stlSources],
+    enabled: phase === 'form' && canSplit && order !== null && stlSources.length > 0,
+    retry: false,
+    gcTime: 0,
+    staleTime: Infinity,
+    queryFn: async ({ signal }) => {
+      const counts: Record<number, number> = {};
+      // The worker also serves assembly jobs. Inspect one file at a time.
+      for (const id of stlSources) {
+        try {
+          const { components } = await api.inspectStl(id, signal);
+          if (components.length > 1 && components.every(({ closed }) => closed)) counts[id] = components.length;
+        } catch {
+          signal.throwIfAborted();
+        }
+      }
+      return counts;
+    },
+  });
+
   const removePart = (index: number) =>
     update((current) => ({ ...current, parts: current.parts.filter((_, i) => i !== index) }));
   const setKits = (kits: number) =>
@@ -1146,6 +1191,8 @@ export function AssembleProjectModal({
                   index={index}
                   gone={order !== null && isGone(order, part)}
                   onChange={(next) => setPart(index, next)}
+                  onSplit={canSplit && !part.component && /\.stl$/i.test(part.name) ? () => setSplitting(index) : undefined}
+                  componentCount={part.fileId === undefined ? undefined : offers.data?.[part.fileId]}
                   onRemove={order && form.parts.length > 1 ? () => removePart(index) : undefined}
                 />
               ))}
@@ -1347,6 +1394,22 @@ export function AssembleProjectModal({
       footer={footer}
     >
       {body}
+      {splitting !== null && form && source?.fileId !== undefined && (
+        <SplitStlModal
+          source={source}
+          fileId={source.fileId}
+          order={order}
+          parts={form.parts}
+          onClose={() => setSplitting(null)}
+          onSplit={(rows) => {
+            update((current) => ({
+              ...current,
+              parts: current.parts.flatMap((part, i) => i === splitting ? rows : part),
+            }));
+            setSplitting(null);
+          }}
+        />
+      )}
     </Modal>
   );
 }

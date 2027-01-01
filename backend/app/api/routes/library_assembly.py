@@ -38,11 +38,14 @@ from backend.app.schemas.assembly import (
     AssemblyRecordResponse,
     AssemblyRequest,
     NozzleReach,
+    OrderSplit,
     PrinterInfo,
     RelayoutRequest,
+    StlInspection,
 )
 from backend.app.schemas.slicer import PresetRef
 from backend.app.services.assembly import job as assembly_job
+from backend.app.services.assembly.components import component_for
 from backend.app.services.assembly.presets import PresetUnresolved, flatten
 from backend.app.services.assembly.settings import LayerHeightLimitsUnknown, layer_limits, nozzle_diameter
 from backend.app.services.assembly.zone import GeometryUnknown, OriginUnsupported, printer_geometry
@@ -89,10 +92,27 @@ async def _object_names(db: AsyncSession, body: AssemblyRequest, files: list[Lib
         parts = list(await db.scalars(select(ProductPart).where(ProductPart.product_id == body.product_id)))
     by_id = {part.id: part for part in parts}
     theirs = await source_names(db, [file.id for file in files]) if parts else {}
-    return [
-        file.filename if part is None else object_name(part, parts, file.filename, theirs.get(file.id))
-        for file, part in ((file, by_id.get(asked.part_id)) for asked, file in zip(body.parts, files, strict=True))
-    ]
+    names = []
+    for asked, file in zip(body.parts, files, strict=True):
+        part = by_id.get(asked.part_id)
+        selected = asked.component
+        bound = component_for(part, file.file_hash) if part else None
+        if selected is not None:
+            if assembly_job.suffix(file.filename) != "stl" or selected.sha256 != file.file_hash:
+                raise HTTPException(409, {"code": "source_changed"})
+            if body.product_id is None and asked.part_id is None and selected.name.strip():
+                names.append(selected.name.strip())
+                continue
+        if selected != bound or (selected and part is None):
+            raise HTTPException(409, {"code": "source_changed"})
+        names.append(
+            file.filename
+            if part is None
+            else part.name
+            if selected
+            else object_name(part, parts, file.filename, theirs.get(file.id))
+        )
+    return names
 
 
 async def _on_disk(file: LibraryFile) -> Path:
@@ -122,6 +142,71 @@ async def _enqueue(plan: assembly_job.Plan, *, source: LibraryFile, actor: User 
 def _check_copies(parts) -> None:
     if sum(part.quantity for part in parts if not part.fill) > MAX_COPIES:
         raise HTTPException(400, "Too many copies: an assembly takes at most 2000 in total")
+
+
+async def _inspect(file_id, request, db, user):
+    _, _, files = await _visible_files(db, request, user, [file_id])
+    row = files[file_id]
+    if assembly_job.suffix(row.filename) != "stl" or not row.file_hash or (row.file_size or 0) > MAX_SOURCE_BYTES:
+        raise HTTPException(422, "Cannot inspect this STL")
+    source = assembly_job.Source(_proof(row), await _on_disk(row), "stl", row.filename)
+    await db.commit()
+    report = await assembly_job.inspect_stl(source)
+    actor, scope, files = await _visible_files(db, request, user, [file_id])
+    if not source.proof.matches(files[file_id]):
+        raise HTTPException(409, {"code": "source_changed"})
+    return report, actor, scope
+
+
+@router.get("/files/{file_id}/stl-components", response_model=StlInspection)
+async def inspect_components(
+    file_id: int,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    user: User | None = Depends(require_permission(Permission.LIBRARY_UPLOAD)),
+):
+    report, _, _ = await _inspect(file_id, request, db, user)
+    return report
+
+
+@router.post("/files/{file_id}/stl-components/order")
+async def split_order_part(
+    file_id: int,
+    body: OrderSplit,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    user: User | None = Depends(
+        require_permission(
+            Permission.LIBRARY_UPLOAD, Permission.ORDERS_READ, Permission.ORDERS_UPDATE, Permission.PRODUCTS_UPDATE
+        )
+    ),
+):
+    from backend.app.services import line_config, line_counts, order_stl, product_gate
+    from backend.app.services.finished_stock import FinishedStockError
+    from backend.app.services.order_print_groups import Reader
+    from backend.app.services.part_stock import PartStockError
+
+    report, actor, scope = await _inspect(file_id, request, db, user)
+    if report.sha256 != body.sha256:
+        raise HTTPException(409, {"code": "source_changed"})
+    if len(body.names) != len(report.components) or not all(shell.closed for shell in report.components):
+        raise HTTPException(422, "Cannot inspect this STL")
+    reader = Reader(
+        user_id=actor.id if actor else None,
+        sees=lambda row: file_name_visible(row, actor, scope),
+        sees_all=scope == "all",
+    )
+    try:
+        ids = await order_stl.split_line(db, body, file_id, reader, actor)
+    except (
+        product_gate.ProductBusy,
+        line_counts.LineNotChangeable,
+        line_config.LineConfigError,
+        FinishedStockError,
+        PartStockError,
+    ):
+        raise order_stl.conflict() from None
+    return {"part_ids": ids}
 
 
 @router.post("/assemble", status_code=202)
@@ -165,7 +250,13 @@ async def assemble_project(
         mode="new",
         name=body.name.strip() or "assembly",
         parts=tuple(
-            {"name": name, "quantity": part.quantity, "fill": part.fill, "orientation": part.orientation}
+            {
+                "name": name,
+                "quantity": part.quantity,
+                "fill": part.fill,
+                "orientation": part.orientation,
+                **({"component_index": part.component.index} if part.component else {}),
+            }
             for part, name in zip(body.parts, await _object_names(db, body, ordered), strict=True)
         ),
         sources=tuple(sources),
@@ -301,7 +392,7 @@ async def relayout_file(
     for target in body.targets:
         refuse_bed_type_for_slicer(target.bed_type, body.slicer)
     actor, file, record, members = await _assembled(db, http_request, current_user, file_id)
-    if len(body.parts) != len(record.parts):
+    if any(part.component for part in body.parts) or len(body.parts) != len(record.parts):
         raise HTTPException(422, "The parts do not match the assembled project")
     _check_copies(body.parts)
     expected = len(record.plates) if record.layout.split_plates else 1
@@ -330,7 +421,13 @@ async def relayout_file(
         mode="relayout",
         name=body.name.strip() or record.base_name or "assembly",
         parts=tuple(
-            {"name": old.name, "quantity": part.quantity, "fill": part.fill, "orientation": part.orientation}
+            {
+                "name": old.name,
+                "quantity": part.quantity,
+                "fill": part.fill,
+                "orientation": part.orientation,
+                "separate": old.separate,
+            }
             for part, old in zip(body.parts, record.parts, strict=True)
         ),
         sources=tuple(sources),

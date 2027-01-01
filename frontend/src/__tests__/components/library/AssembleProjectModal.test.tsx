@@ -219,6 +219,58 @@ beforeEach(() => {
 });
 
 describe('AssembleProjectModal', () => {
+  it('only splits a library STL after preview and keeps independent quantities and orientations', async () => {
+    const sha256 = 'c'.repeat(64);
+    const inspect = vi.fn();
+    server.use(http.get('/api/v1/library/files/4/stl-components', () => {
+      inspect();
+      return HttpResponse.json({ sha256, components: [0, 1].map((index) => ({
+        index, size: [30, 20, index + 1], faces: 12, closed: true, preview: 'iVBORw0KGgo=',
+      })) });
+    }));
+    open();
+    const split = await screen.findByRole('button', { name: 'Split STL · jar.stl' });
+    expect(inspect).not.toHaveBeenCalled();
+    fireEvent.click(within(part(0)).getByRole('button', { name: 'More copies of jar.stl' }));
+    fireEvent.click(split);
+    expect(await screen.findByText('30 × 20 × 2 mm')).toBeInTheDocument();
+    const apply = screen.getByRole('button', { name: 'Use separate parts' });
+    const name = screen.getByRole('textbox', { name: 'Name of part 2' });
+    fireEvent.change(name, { target: { value: 'jar · 1' } });
+    expect(apply).toBeDisabled();
+    fireEvent.change(name, { target: { value: 'Cap' } });
+    fireEvent.click(apply);
+    await screen.findByTestId('assemble-part-2');
+    expect(posted).toHaveLength(0);
+    expect(within(part(1)).queryByRole('button', { name: /Split STL/ })).toBeNull();
+    fireEvent.change(screen.getByLabelText('Orientation of Cap'), { target: { value: 'x180' } });
+    fireEvent.click(screen.getByLabelText('More copies of Cap'));
+    fireEvent.click(screen.getByRole('button', { name: 'Assemble' }));
+    await screen.findByTestId('assemble-summary');
+    expect(posted[0].body.parts).toEqual([
+      { file_id: 4, quantity: 2, orientation: 'as_is', fill: false, component: { sha256, index: 0, name: 'jar · 1' } },
+      { file_id: 4, quantity: 3, orientation: 'x180', fill: false, component: { sha256, index: 1, name: 'Cap' } },
+      { file_id: 9, quantity: 1, orientation: 'as_is', fill: false },
+    ]);
+  });
+
+  it.each(['single', 'open', 'invalid'])('keeps the original for a %s mesh', async (kind) => {
+    server.use(http.get('/api/v1/library/files/4/stl-components', () =>
+      kind === 'invalid' ? HttpResponse.json({ detail: 'stl' }, { status: 422 }) :
+        HttpResponse.json({ sha256: 'a'.repeat(64), components: (kind === 'single' ? [0] : [0, 1]).map((index) => ({
+          index, size: [10, 10, 10], faces: 12, closed: index === 0, preview: 'iVBORw0KGgo=',
+        })) }),
+    ));
+    open();
+    fireEvent.click(await screen.findByRole('button', { name: 'Split STL · jar.stl' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Split STL' }));
+    await dialog.findByText(/one connected mesh|shells are open|Could not inspect/);
+    expect(dialog.queryByRole('button', { name: 'Use separate parts' })).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+    expect(part(0)).toHaveTextContent('jar.stl');
+    expect(posted).toHaveLength(0);
+  });
+
   it('shows a row per file and a first printer with presets already picked', async () => {
     open();
     const dialog = await screen.findByRole('dialog', { name: 'Assemble project' });

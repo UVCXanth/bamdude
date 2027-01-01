@@ -28,6 +28,7 @@ class PartInput:
     quantity: int
     fill: bool
     orientation: str
+    separate: bool = False
 
 
 @dataclass(frozen=True)
@@ -124,7 +125,10 @@ def load(data: bytes) -> AssemblyRecord:
             raise _fail("a part's quantity or fill flag is wrong")
         if part.get("orientation") not in ORIENTATIONS:
             raise _fail("a part has an unknown orientation")
-        parts.append(PartInput(part["name"], part["quantity"], part["fill"], part["orientation"]))
+        separate = part.get("separate", False)
+        if not isinstance(separate, bool):
+            raise _fail("a part's separate plate flag is wrong")
+        parts.append(PartInput(part["name"], part["quantity"], part["fill"], part["orientation"], separate))
 
     if not _whole(printer_raw.get("nozzle"), 1) or not isinstance(printer_raw.get("model"), str):
         raise _fail("the printer's nozzle or model is wrong")

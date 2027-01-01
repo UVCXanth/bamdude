@@ -23,6 +23,7 @@ export function PrepareProvider({ projectId, active, children }: { projectId: nu
   const groups = usePrintGroups(projectId, { enabled: opened !== null });
 
   const canAssemble = hasPermission('library:upload');
+  const canSplit = canAssemble && hasPermission('orders:read') && hasPermission('orders:update') && hasPermission('products:update');
   const canSlice = canAssemble && (preferences.data?.use_slicer_api ?? false);
   const prepare: Prepare = {
     canAssemble,
@@ -41,7 +42,7 @@ export function PrepareProvider({ projectId, active, children }: { projectId: nu
       {children}
       {from && (
         <AssembleProjectModal
-          mode={{ kind: 'order', from, start }}
+          mode={{ kind: 'order', from: { ...from, projectId: canSplit ? projectId : undefined }, start }}
           onClose={() => setOpened(null)}
           onStarted={setStart}
           onRefused={() => void queryClient.invalidateQueries({ queryKey: ['order-print-groups', projectId] })}

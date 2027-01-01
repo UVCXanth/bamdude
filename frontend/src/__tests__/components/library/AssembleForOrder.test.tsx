@@ -142,6 +142,50 @@ const assembles = async () => {
 };
 
 describe('the window of an order’s group', () => {
+  it('updates the order kit by explicit confirmation, then packs a copy of each shell per original', async () => {
+    const sha256 = 'a'.repeat(64);
+    const split = vi.fn();
+    server.use(
+      http.get('/api/v1/library/files/10/stl-components', () =>
+        HttpResponse.json({ sha256, components: [{ index: 0, closed: true }] }),
+      ),
+      http.get('/api/v1/library/files/20/stl-components', () =>
+        HttpResponse.json({ sha256, components: [0, 1].map((index) => ({
+          index, size: [10, 10, 10], faces: 12, closed: true, preview: 'iVBORw0KGgo=',
+        })) }),
+      ),
+      http.post('/api/v1/library/files/20/stl-components/order', async ({ request }) => {
+        split(await request.json());
+        return HttpResponse.json({ part_ids: [8, 9] });
+      }),
+    );
+    const order = { ...from(), projectId: 24 };
+    open(order);
+    await formOpen();
+    fireEvent.change(kits(), { target: { value: '3' } });
+    expect(await screen.findByText('Split STL into 2 parts')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Split STL · lid.stl' }));
+    const apply = await screen.findByRole('button', { name: 'Update this kit' });
+    expect(apply).toBeDisabled();
+    expect(split).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Name of part 2' }), { target: { value: 'Short cover' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: /Change only this line/ }));
+    fireEvent.click(apply);
+    await screen.findByTestId('assemble-part-2');
+    expect(split).toHaveBeenCalledWith({
+      project_id: 24, line_id: order.line.line_id, product_id: 7, part_id: 2, sha256, names: ['lid · 1', 'Short cover'],
+    });
+    expect(copies()).toEqual([3, 6, 6]);
+    expect(posted).toHaveLength(0);
+    fireEvent.change(kits(), { target: { value: '4' } });
+    await assembles();
+    expect(posted[0].parts).toMatchObject([
+      { file_id: 10, part_id: 1, quantity: 4 },
+      { file_id: 20, part_id: 8, quantity: 8, component: { sha256, index: 0, name: 'lid · 1' } },
+      { file_id: 20, part_id: 9, quantity: 8, component: { sha256, index: 1, name: 'Short cover' } },
+    ]);
+  });
+
   it('opens filled: title, kits, rows, parameters', async () => {
     open();
     expect(await screen.findByRole('dialog', { name: 'Assemble project · OR-0024 · Рукоятка 600, чорна' })).toBeInTheDocument();
