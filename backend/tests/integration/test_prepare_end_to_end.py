@@ -109,8 +109,8 @@ async def test_split_an_imported_stl_into_a_kit_and_separate_plates(bench: Bench
     shop = bench.shop
     maker = await shop.person("maker")
     file = await bench.mesh("assembly.stl", join=False)
-    body = trimesh.creation.box((40, 26, 10))
-    lid = trimesh.creation.box((24, 15, 5)).apply_translation((48, 0, 0))
+    body = trimesh.creation.box((40, 26, 10)).apply_translation((0, 0, 5))
+    lid = trimesh.creation.box((24, 15, 5)).apply_translation((48, 0, 2.5))
     raw = (body + lid).export(file_type="stl")
     (bench.root / file.file_path).write_bytes(raw)
     file.file_size, file.file_hash = len(raw), hashlib.sha256(raw).hexdigest()

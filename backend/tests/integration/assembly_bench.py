@@ -95,7 +95,7 @@ def joined(result: dict) -> list:
 
 
 @pytest.fixture
-async def bench(shop: Shop, storage: Path, async_client: AsyncClient, monkeypatch):
+async def bench(shop: Shop, storage: Path, committing_client: AsyncClient, monkeypatch):
     presets = await local_presets(shop.db)
     await shop.db.commit()
     without_network(monkeypatch)
@@ -111,7 +111,7 @@ async def bench(shop: Shop, storage: Path, async_client: AsyncClient, monkeypatc
     monkeypatch.setattr(assembly_job, "assembly_staging", lambda: staging)
     monkeypatch.setattr(assembly_job, "run_assembly", in_process)
     try:
-        yield Bench(shop, async_client, presets, storage)
+        yield Bench(shop, committing_client, presets, storage)
     finally:
         await slice_dispatch.quiesce_for_restore(20)
         slice_dispatch.open = True
