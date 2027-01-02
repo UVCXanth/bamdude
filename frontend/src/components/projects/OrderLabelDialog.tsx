@@ -76,7 +76,7 @@ export function OrderLabelDialog({ orders, onClose }: { orders: OrderForLabel[];
     queryFn: api.getLabelDevices,
     enabled: mayQueue && Boolean(settings?.device_labels_enabled),
   });
-  const devices = (allDevices ?? []).filter((device: LabelDevice) => device.enabled);
+  const devices = (allDevices ?? []).filter((device: LabelDevice) => device.enabled && device.driver !== 'windows-queue');
   const routeIsAChoice = mayQueue && Boolean(settings?.device_labels_enabled) && devices.length > 0;
   const effectiveRoute: Route = routeIsAChoice ? route : 'driver';
 

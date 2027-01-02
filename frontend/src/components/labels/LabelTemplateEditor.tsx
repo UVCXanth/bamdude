@@ -341,7 +341,7 @@ export function LabelTemplateEditor() {
     queryFn: api.getLabelDevices,
     enabled: Boolean(settings?.device_labels_enabled),
   });
-  const devices = (allDevices ?? []).filter((device: LabelDevice) => device.enabled);
+  const devices = (allDevices ?? []).filter((device: LabelDevice) => device.enabled && device.driver !== 'windows-queue');
   const targetId = testDeviceId ?? devices[0]?.id ?? null;
 
   const testPrint = useMutation({
