@@ -119,6 +119,16 @@
     "column": "composition_revisions",
     "policy": "Document history. Stored part and option ids describe the saved revision and remain with the document after catalog deletion. Readers resolve current parts only with matching identities."
   },
+  "project_lines.stl_splits": {
+    "table": "project_lines",
+    "column": "stl_splits",
+    "policy": "line_config.forget_part drops a split naming the deleted original or solid. Merges remap both. A library source must match the saved recovery identity. Deleting the line drops its mappings."
+  },
+  "project_lines.stl_split_hints": {
+    "table": "project_lines",
+    "column": "stl_split_hints",
+    "policy": "Previous source digests only, scoped to the library recovery identity or PrintArmy file. Deleted parts have no matching component alias. Deleting the line drops its suggestions."
+  },
   "project_lines.extra_percentages": {
     "table": "project_lines",
     "column": "extra_percentages",

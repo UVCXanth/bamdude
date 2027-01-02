@@ -72,6 +72,8 @@ HANDLED = {
     "project_lines.product_id": "line_config.absorb",
     "project_lines.config_key": "line_config.absorb",
     "project_lines.composition_revisions": "line_config.absorb",
+    "project_lines.stl_splits": "line_config.absorb",
+    "project_lines.stl_split_hints": "line_config.absorb",
     "project_lines.extra_percentages": "line_config.absorb",
     "project_lines.part_count_adjustments": "order_recount.repoint_parts",
     "print_archive_parts.taken_for": "print_pieces.repoint_product",

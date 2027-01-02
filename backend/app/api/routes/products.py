@@ -1991,6 +1991,7 @@ async def merge_part(
             status_code=409, detail="A part that is ordered cannot be merged into one marked as not counted"
         )
     try:
+        await line_config.check_split_merge(db, product.id, source.id, target.id)
         await line_config.ensure_no_extra_snapshot(db, product.id, [target.id, source.id])
     except line_config.LineConfigError as e:
         raise HTTPException(status_code=e.status, detail=combination_gate.refusal_detail(e)) from e

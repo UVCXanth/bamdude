@@ -44,6 +44,8 @@ class ProjectLine(Base):
     composition_revisions: Mapped[list[dict] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     # The STL version and component identities explicitly accepted for this line (order_stl).
     stl_splits: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # After restoring a whole STL, keep only the former source digest for name suggestions.
+    stl_split_hints: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     # Snapshot on creation: editing catalog percentages never rewrites an existing order.
     extra_percentages: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
     # Signed corrections to attributed printed output, not a replacement total.

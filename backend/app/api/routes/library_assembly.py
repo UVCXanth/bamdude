@@ -216,7 +216,9 @@ async def split_order_part(
                 raise order_stl.SplitRefused(
                     "source_changed", "The source STL has changed. Reopen the split to inspect it again"
                 )
-            if len(body.names) != len(report.components) or not all(shell.closed for shell in report.components):
+            if not body.restore_whole and (
+                len(body.names) != len(report.components) or not all(shell.closed for shell in report.components)
+            ):
                 raise order_stl.SplitRefused("components_changed", "The new STL has a different number of solids")
         await creds.check(_ORDER_SPLIT_GATE)
         reader = Reader(

@@ -30,6 +30,7 @@ function rowsOf(part: PrintGroupPart, line: LinePrintGroups, kits: number): Part
       name: file.component?.name ?? file.name ?? part.name,
       ...(file.component ? { component: file.component } : {}),
       ...(file.split_names ? { splitNames: file.split_names } : {}),
+      ...(file.suggested_split_names ? { suggestedSplitNames: true } : {}),
       ...(file.previous_split_sha256 ? { previousSplitSha256: file.previous_split_sha256 } : {}),
       quantity: Math.max(1, line.mode === 'parts' ? file.count : file.count * kits),
       fill: false,
@@ -46,7 +47,8 @@ export function orderForm(from: OrderAssembly): AssembleForm {
   const { group, line } = from;
   const kits = 1;
   const rows = (parts: PrintGroupPart[]) => parts.flatMap((part) => rowsOf(part, line, kits));
-  const missing = rows(group.parts.filter((part) => part.state === 'no_plate'));
+  const missing = rows(group.parts.filter((part) => part.state === 'no_plate' ||
+    part.files.some((file) => file.problem === 'split_outdated')));
   return {
     ...initialForm([]),
     name: projectName(from, kits),

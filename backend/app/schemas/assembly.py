@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from backend.app.schemas.assembly_process import AssemblyProcessOverrides
 from backend.app.schemas.slicer import BedType, PresetRef
@@ -49,8 +49,18 @@ class OrderSplit(BaseModel):
     product_id: int
     part_id: int
     # None asks to use the product's already named part for this solid.
-    names: list[Annotated[str, Field(max_length=512)] | None] = Field(min_length=2, max_length=32)
+    names: list[Annotated[str, Field(max_length=512)] | None] = Field(max_length=32)
     previous_sha256: Digest | None = None
+    restore_whole: bool = False
+
+    @model_validator(mode="after")
+    def check_action(self):
+        if self.restore_whole:
+            if not self.previous_sha256 or self.names:
+                raise ValueError("Restoring a model requires its previous version and no names")
+        elif len(self.names) < 2:
+            raise ValueError("A split requires at least two names")
+        return self
 
 
 class OrderSplitResult(BaseModel):

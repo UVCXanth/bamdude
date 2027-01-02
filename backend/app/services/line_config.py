@@ -1113,11 +1113,38 @@ async def add_group_to_lines(db: AsyncSession, group: ProductVariantGroup) -> in
     return len(missing)
 
 
+def _mapped_splits(line: ProjectLine, mapping: Mapping[int, int]) -> dict | None:
+    result = {}
+    for key, entry in (line.stl_splits or {}).items():
+        original = mapping.get(entry["original"], entry["original"])
+        parts = [mapping.get(pid, pid) for pid in entry["parts"]]
+        if len(set(parts)) != len(parts) or original in parts:
+            raise LineConfigError("Parts of the same split STL must stay separate", 409)
+        result[key] = {**entry, "parts": parts, "original": original}
+    return result or None
+
+
+async def check_split_merge(db: AsyncSession, product_id: int, source_id: int, target_id: int) -> None:
+    """Before the alias and stock writers can move anything."""
+    for line in await db.scalars(
+        select(ProjectLine).where(ProjectLine.product_id == product_id, ProjectLine.stl_splits.is_not(None))
+    ):
+        _mapped_splits(line, {source_id: target_id})
+
+
 async def forget_part(db: AsyncSession, part_id: int) -> None:
     """A deleted part takes its count rows with it — of lines and of stock positions
     (a position whose key would then match another's refuses the deletion: 409)."""
     product_id = await db.scalar(select(ProductPart.product_id).where(ProductPart.id == part_id))
     if product_id is not None:
+        for line in await db.scalars(
+            select(ProjectLine).where(ProjectLine.product_id == product_id, ProjectLine.stl_splits.is_not(None))
+        ):
+            line.stl_splits = {
+                key: entry
+                for key, entry in line.stl_splits.items()
+                if part_id != entry["original"] and part_id not in entry["parts"]
+            } or None
         await _apply_item_configs(
             db,
             product_id,
@@ -1151,6 +1178,10 @@ async def repoint_part(db: AsyncSession, source_id: int, target_id: int) -> None
     source, target = parts.get(source_id), parts.get(target_id)
     if source is None or target is None:
         return
+    for line in await db.scalars(
+        select(ProjectLine).where(ProjectLine.product_id == target.product_id, ProjectLine.stl_splits.is_not(None))
+    ):
+        line.stl_splits = _mapped_splits(line, {source_id: target_id})
     defaults = (await default_options(db, [target.product_id])).get(target.product_id, {})
     merged_items: dict[int, LineConfig] = {}
     for item_id, cfg in (await _item_configs(db, target.product_id)).items():
@@ -1362,6 +1393,7 @@ async def absorb(db: AsyncSession, m: MergeMap, source_parts: Sequence[ProductPa
     for line in lines:
         config = has[line.id]
         line.product_id = m.target_id
+        line.stl_splits = _mapped_splits(line, m.parts)
         line.config_key = config_key(line.mode, config.choices, config.counts)
         line.extra_percentages = {
             str(m.parts.get(int(part_id), int(part_id))): percent
@@ -1427,6 +1459,8 @@ async def copy_configuration(db: AsyncSession, source: ProjectLine, target: Proj
     ledger(db).note_created("project_lines", target.id)
     cfg = (await load_line_configs(db, [source.id])).get(source.id, LineConfig())
     target.mode = source.mode
+    target.stl_splits = dict(source.stl_splits or {}) or None
+    target.stl_split_hints = dict(source.stl_split_hints or {}) or None
     target.extra_percentages = dict(source.extra_percentages or {})
     await _write(db, target, cfg.choices, cfg.counts)
     if source.composition_revisions:

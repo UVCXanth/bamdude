@@ -118,7 +118,9 @@ Guard: `test_order_print_groups.py`, `test_drukarmy_ready_3mf.py`, `test_assembl
 
 The operator reviews closed, edge-connected solids before saving the kit. The server rechecks the source bytes, the line, the product and the work state. Hash and solid index identify product parts. Their service aliases are kept through catalog edits. An order using the same model can reuse the product's named parts. A person's print settings stay theirs, while inherited settings follow the source.
 
-The ordinary line counts writer records the kit. The line also records the version the operator accepted for that library file. If the file gets new bytes, the line still shows the model and offers to split the new version using the existing names. Confirmation checks the whole kit and reapplies the counts without changing other orders, the standard product kit or the PrintArmy take. Assembly lays out copies of each solid on its own plates and keeps that choice when re-laid out.
+The line records the accepted version, the original part and its count. A copy carries this configuration. Product and part merges remap the original and the solids. Two solids of one split cannot become the same part. Deleting a referenced part drops the mapping. Assembly lays out each solid on separate plates and keeps that choice on re-layout.
+
+After replacement, a new order can propose names from the latest split of the same library or PrintArmy file in that product. Only confirmation binds the names to the new solid indexes. Confirming the same set of parts keeps counts, completed work, queue and stock intact. Plates from the earlier version stay visible. A different number of solids requires restoring the whole model first. The ordinary line counts writer restores the saved count and clears the solids, subject to the same work and stock checks as a fresh split. The previous version still supplies name suggestions. Other orders, the standard kit and the PrintArmy take stay unchanged.
 
 ## Taking a DrukArmy request writes its intent first, and nothing is sent twice without reading the person's takes (m331, 2026-12-28)
 

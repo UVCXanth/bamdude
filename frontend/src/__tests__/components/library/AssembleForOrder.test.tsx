@@ -201,7 +201,7 @@ describe('the window of an order’s group', () => {
     ]);
   });
 
-  it('reuses named parts on the next order of the same product', async () => {
+  it.each([true, false])('reuses names on the next order (earlier version: %s)', async (suggested) => {
     const sha256 = 'a'.repeat(64);
     const bodies: unknown[] = [];
     server.use(
@@ -222,20 +222,21 @@ describe('the window of an order’s group', () => {
       }),
     );
     const old = groupPart(2, 'lid', { files: [groupFile(20, {
-      name: 'lid.stl', split_names: { 0: 'Case', 1: 'Short cover' },
+      name: 'lid.stl', split_names: { 0: 'Case', 1: 'Short cover' }, suggested_split_names: suggested,
     })] });
     open({ ...from([old]), projectId: 24 });
     await formOpen();
     fireEvent.click(await screen.findByRole('button', { name: 'Split STL · lid.stl' }));
     const name = await screen.findByRole('textbox', { name: 'Name of part 2' });
     expect(name).toHaveValue('Short cover');
-    expect(name).toHaveAttribute('readonly');
+    expect(name.hasAttribute('readonly')).toBe(!suggested);
+    if (suggested) expect(screen.getByText(/Compare them with the pictures/)).toBeVisible();
     fireEvent.click(screen.getByRole('checkbox', { name: /Change only this line/ }));
     const apply = screen.getByRole('button', { name: 'Update this kit' });
     await waitFor(() => expect(apply).toBeEnabled());
     fireEvent.click(apply);
     await screen.findByTestId('assemble-part-1');
-    expect(bodies).toEqual([expect.objectContaining({ names: [null, null] })]);
+    expect(bodies).toEqual([expect.objectContaining({ names: suggested ? ['Case', 'Short cover'] : [null, null] })]);
     expect(part(1)).toHaveTextContent('Short cover');
   });
 
@@ -275,6 +276,38 @@ describe('the window of an order’s group', () => {
     expect(checked).toHaveBeenLastCalledWith('true', expect.objectContaining({
       names: ['Case', 'Case 2'], sha256: after, previous_sha256: before,
     }));
+  });
+
+  it.each([1, 3])('offers to restore the whole model when the new STL has %i solids', async (count) => {
+    const before = 'a'.repeat(64);
+    const after = 'b'.repeat(64);
+    const saved = vi.fn();
+    server.use(
+      http.get('/api/v1/library/files/20/stl-components', () =>
+        HttpResponse.json({ sha256: after, components: Array.from({ length: count }, (_, index) => ({
+          index, size: [10, 10, 10], faces: 12, closed: true, preview: 'iVBORw0KGgo=',
+        })) }),
+      ),
+      http.post('/api/v1/library/files/20/stl-components/order', async ({ request }) => {
+        if (new URL(request.url).searchParams.get('check_only')) return HttpResponse.json(null);
+        saved(await request.json());
+        return HttpResponse.json({ part_ids: [], components: [] });
+      }),
+    );
+    const old = groupPart(2, 'Case', { state: 'sliced', files: [groupFile(20, {
+      name: 'lid.stl', problem: 'split_outdated', previous_split_sha256: before, split_names: { 0: 'Case', 1: 'Cap' },
+    })] });
+    open({ ...from([old]), projectId: 24 });
+    fireEvent.click(await screen.findByRole('button', { name: 'Split STL · lid.stl' }));
+    const apply = await screen.findByRole('button', { name: 'Print the model whole again' });
+    expect(apply).toBeDisabled();
+    fireEvent.click(screen.getByRole('checkbox', { name: /Restore the whole model/ }));
+    await waitFor(() => expect(apply).toBeEnabled());
+    expect(saved).not.toHaveBeenCalled();
+    fireEvent.click(apply);
+    await waitFor(() => expect(saved).toHaveBeenCalledWith(expect.objectContaining({
+      previous_sha256: before, sha256: after, names: [], restore_whole: true,
+    })));
   });
 
   it('stops automatic inspection when assembly starts', async () => {

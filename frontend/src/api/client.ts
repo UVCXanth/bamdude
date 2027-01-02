@@ -4139,6 +4139,7 @@ export type PrintGroupState = 'no_plate' | 'assembled' | 'sliced';
 export interface PrintGroupFile {
   component?: StlComponent | null;
   split_names?: Record<number, string> | null;
+  suggested_split_names?: boolean;
   previous_split_sha256?: string | null;
   library_file_id: number | null;
   name: string | null;
@@ -8598,6 +8599,7 @@ export interface OrderStlSplit {
   part_id: number;
   sha256: string;
   previous_sha256?: string;
+  restore_whole?: boolean;
   names: (string | null)[];
 }
 

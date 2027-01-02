@@ -36,7 +36,9 @@ export function SplitStlModal({ source, fileId, order, parts, onClose, onSplit }
   });
   const shells = scan.isFetching ? [] : scan.data?.components ?? [];
   const outdated = source.previousSplitSha256 !== undefined;
-  const existing = outdated ? {} : source.splitNames ?? {};
+  const restore = outdated && scan.isSuccess && !scan.isFetching && shells.length !== Object.keys(source.splitNames ?? {}).length;
+  const proposed = outdated || source.suggestedSplitNames;
+  const existing = proposed ? {} : source.splitNames ?? {};
   const names = shells.map(({ index }) => existing[index] ?? edits[index] ?? source.splitNames?.[index] ??
     defaultSplitName(source.name, index));
   const trimmed = names.map((name) => name.trim().replace(/\s+/g, ' '));
@@ -48,8 +50,8 @@ export function SplitStlModal({ source, fileId, order, parts, onClose, onSplit }
   const tooMany = parts.filter((part) => part !== source && (!outdated || part.fileId !== source.fileId)).length +
     shells.length > MAX_PARTS;
   const open = shells.some((shell) => !shell.closed);
-  const canSplit = shells.length > 1 && !open && !tooMany;
-  const body: OrderStlSplit | null = canSplit && order?.projectId !== undefined &&
+  const canSplit = !restore && shells.length > 1 && !open && !tooMany;
+  const body: OrderStlSplit | null = (restore || canSplit) && order?.projectId !== undefined &&
     source.partId !== undefined && scan.data ? {
       project_id: order.projectId,
       line_id: order.line.line_id,
@@ -57,7 +59,9 @@ export function SplitStlModal({ source, fileId, order, parts, onClose, onSplit }
       part_id: source.partId,
       sha256: scan.data.sha256,
       previous_sha256: source.previousSplitSha256,
-      names: shells.map(({ index }, i) => existing[index] === undefined ? trimmed[i] : null),
+      ...(restore ? { restore_whole: true, names: [] } : {
+        names: shells.map(({ index }, i) => existing[index] === undefined ? trimmed[i] : null),
+      }),
     } : null;
   const request = body ? JSON.stringify(body) : '';
   useEffect(() => {
@@ -82,6 +86,7 @@ export function SplitStlModal({ source, fileId, order, parts, onClose, onSplit }
       if (order) {
         if (!body) throw new Error();
         const result = await api.splitOrderStl(fileId, body);
+        if (restore) return [];
         ids = result.part_ids;
         components = result.components;
         if (ids.length !== shells.length || components.length !== shells.length) throw new Error();
@@ -122,10 +127,11 @@ export function SplitStlModal({ source, fileId, order, parts, onClose, onSplit }
       footer={
         <>
           <Button variant="secondary" onClick={onClose} disabled={save.isPending}>{t('common.cancel')}</Button>
-          {canSplit && (
+          {(restore || canSplit) && (
             <Button onClick={() => save.mutate()} disabled={save.isPending || invalid || (!!order && (!confirmed || !checked))}>
               {save.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
-              {order ? t('fileManager.assemble.split.kit') : t('fileManager.assemble.split.apply')}
+              {restore ? t('fileManager.assemble.split.whole') :
+                order ? t('fileManager.assemble.split.kit') : t('fileManager.assemble.split.apply')}
             </Button>
           )}
         </>
@@ -134,10 +140,18 @@ export function SplitStlModal({ source, fileId, order, parts, onClose, onSplit }
       <p className="break-all font-medium text-white">{source.name}</p>
       {scan.isFetching && <p role="status">{t('common.loading')}</p>}
       {scan.isError && <p role="alert" className="text-red-300">{t('fileManager.assemble.split.unreadable')}</p>}
-      {scan.isSuccess && !scan.isFetching && shells.length < 2 && <p role="status">{t('fileManager.assemble.split.single')}</p>}
-      {shells.length > 1 && (
+      {restore && (
+        <label className="flex items-start gap-2 text-amber-300">
+          <input type="checkbox" className="mt-1" checked={confirmed} disabled={save.isPending}
+            onChange={(event) => setConfirmed(event.target.checked)} />
+          {t('fileManager.assemble.split.restore', { before: Object.keys(source.splitNames ?? {}).length, after: shells.length })}
+        </label>
+      )}
+      {!restore && scan.isSuccess && !scan.isFetching && shells.length < 2 && <p role="status">{t('fileManager.assemble.split.single')}</p>}
+      {!restore && shells.length > 1 && (
         <>
           <p className="text-bambu-gray-light">{t('fileManager.assemble.split.check')}</p>
+          {proposed && <p className="text-amber-300">{t('fileManager.assemble.split.previousNames')}</p>}
           <p className="text-bambu-gray-light">{t('fileManager.assemble.split.separatePlates')}</p>
           {shells.some(({ index }) => existing[index] !== undefined) && (
             <p className="text-bambu-gray-light">{t('fileManager.assemble.split.existingNames')}</p>

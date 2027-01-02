@@ -124,6 +124,7 @@ class _Order:
     #: product → its linked models by the part they are called as.
     linked: dict[int, dict[int, list[LibraryFile]]]
     split_sources: dict[int, LibraryFile]
+    last_split: dict[tuple[int, str, str | int], tuple[str, str]]
     #: product → what makes its parts.
     makes: dict[int, list[_Makes]]
     #: The ready 3MFs among those files.
@@ -182,6 +183,27 @@ async def print_groups(db: AsyncSession, project_id: int, reader: Reader) -> Ord
     )
 
 
+async def _last_splits(db: AsyncSession, products: list[int]) -> dict[tuple[int, str, str | int], tuple[str, str]]:
+    """Only model identities and versions, never the orders they came from."""
+    latest = {}
+    rows = await db.execute(
+        select(ProjectLine.product_id, ProjectLine.stl_splits, ProjectLine.stl_split_hints).where(
+            ProjectLine.product_id.in_(products),
+            or_(ProjectLine.stl_splits.is_not(None), ProjectLine.stl_split_hints.is_not(None)),
+        )
+    )
+    for product, active, hints in rows:
+        for entry in [*(active or {}).values(), *(hints or {}).values()]:
+            for field_name in ("file", "drukarmy_file"):
+                if entry.get(field_name) is None:
+                    continue
+                key = (product, field_name, entry[field_name])
+                version = (entry.get("at") or "", entry["sha256"])
+                if key not in latest or latest[key] < version:
+                    latest[key] = version
+    return latest
+
+
 async def _read(db: AsyncSession, ctx: OrderContext, reader: Reader) -> _Order:
     products = list(ctx.products_by_id)
     recipes = await recipes_for_products(db, ctx.products_by_id.values())
@@ -224,6 +246,7 @@ async def _read(db: AsyncSession, ctx: OrderContext, reader: Reader) -> _Order:
         copies=copies,
         linked=linked,
         split_sources=split_sources,
+        last_split=await _last_splits(db, products),
         # What is sliced of a project the slicer saved joins no product by itself: here nothing waits for that.
         makes={
             product_id: [
@@ -238,7 +261,7 @@ async def _read(db: AsyncSession, ctx: OrderContext, reader: Reader) -> _Order:
         },
         ready=ready_files,
         since=await _since(db, plates),
-        replaced=await replaced_at(db, {*models, *ready_files}),
+        replaced=await replaced_at(db, {*models, *ready_files, *split_sources}),
         cad=has_cad and await disk(assembly_job.cad_installed),
     )
 
@@ -356,6 +379,12 @@ def _line(
     no_model: list[int] = []
     split_names: dict[str, dict[int, str]] = {}
     index = part_index(parts.values())
+
+    def names_for(digest: str) -> dict[int, str]:
+        if digest not in split_names:
+            split_names[digest] = {i: bound.name for i in range(32) if (bound := index.get(component_key(digest, i)))}
+        return split_names[digest]
+
     for figures in kit:
         entries = _entries(order, line, parts[figures.part_id], figures, lacking(figures, queued))
         if not entries:
@@ -366,17 +395,30 @@ def _line(
                 model = models.get(file.library_file_id)
                 if (
                     file.component
-                    or file.previous_split_sha256
                     or model is None
                     or not model.file_hash
                     or assembly_job.suffix(model.filename) != "stl"
                 ):
                     continue
-                if model.file_hash not in split_names:
-                    split_names[model.file_hash] = {
-                        i: bound.name for i in range(32) if (bound := index.get(component_key(model.file_hash, i)))
-                    }
-                file.split_names = split_names[model.file_hash] or None
+                current = names_for(model.file_hash)
+                if file.previous_split_sha256:
+                    # Another order may have already confirmed these parts in a different order.
+                    if current and set(current.values()) == set((file.split_names or {}).values()):
+                        file.split_names = current
+                    continue
+                file.split_names = current or None
+                if not file.split_names:
+                    previous = max(
+                        (
+                            old
+                            for key in (("file", model.recovery_identity), ("drukarmy_file", file.drukarmy_file))
+                            if (old := order.last_split.get((line.product_id, *key)))
+                        ),
+                        default=None,
+                    )
+                    if previous:
+                        file.split_names = names_for(previous[1]) or None
+                        file.suggested_split_names = bool(file.split_names)
             asked.setdefault(asks(entry.said, with_materials=line.material is None), []).append(entry)
     product = order.ctx.products_by_id[line.product_id]
     groups = [_group(order, line, number, key, entries) for number, (key, entries) in enumerate(asked.items(), start=1)]
@@ -411,6 +453,8 @@ def _entries(order: _Order, line: ProjectLine, part: ProductPart, figures: PartF
         source = order.of(file, wanted, drukarmy_file=saved.get("drukarmy_file"))
         if file.file_hash == saved["sha256"] and component_key(saved["sha256"], index) in (part.aliases or ()):
             source.component = component_for(part, file.file_hash)
+            if saved.get("rebound"):
+                order.replaced.setdefault(file.id, datetime.fromisoformat(saved["rebound"]))
             source.newer = any(
                 copy.newer
                 for copy in order.copies.get(saved.get("drukarmy_file"), {}).values()
@@ -534,8 +578,6 @@ def _group(order: _Order, line: ProjectLine, number: int, key: tuple, entries: l
             continue
         counts: dict[int, int] = {}
         for entry in entries:
-            if any(model.problem == "split_outdated" for model in entry.files):
-                continue
             part_id = entry.figures.part_id
             made = makes.parts.get(part_id, 0) if entry.keys is None else makes.called(entry.keys)
             if made > 0:
@@ -571,7 +613,16 @@ def _group(order: _Order, line: ProjectLine, number: int, key: tuple, entries: l
         found.counts = {pid: found.counts.get(pid, 0) + counts.get(pid, 0) for pid in {*found.counts, *counts}}
         found.layer = said.get("layer", found.layer)
         found.materials = sorted({*found.materials, *said.get("materials", ())})
-        found.outdated = found.outdated or said.get("outdated", False)
+        found.outdated = (
+            found.outdated
+            or said.get("outdated", False)
+            or any(
+                model.problem == "split_outdated"
+                for entry in entries
+                if entry.figures.part_id in counts
+                for model in entry.files
+            )
+        )
     parts = [
         PrintGroupPart(
             part_id=entry.figures.part_id,

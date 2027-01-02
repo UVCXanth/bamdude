@@ -1,5 +1,7 @@
 """Explicitly choose the solids of a source STL for one untouched order line."""
 
+from datetime import UTC, datetime
+
 from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -39,13 +41,16 @@ async def split_line(
     line = next((line for line in ctx.lines if line.id == body.line_id), None)
     if line is None or line.product_id != body.product_id or line.mode != "product":
         raise SplitRefused("line_changed", "The order line has changed. Reopen the order and try again")
-    if ctx.archives:
-        raise SplitRefused("order_printed", "The order already has prints")
-    if await line_counts.hold_stock(db, [line]):
-        raise SplitRefused("stock_moved", "The order line already has reserved stock or stock movements")
-    for queue in (AutoQueueItem, PrintQueueItem):
-        if await db.scalar(select(queue.id).where(queue.project_id == body.project_id).limit(1)) is not None:
-            raise SplitRefused("order_queued", "The order already has print queue entries")
+    if not body.previous_sha256 or body.restore_whole:
+        if ctx.archives:
+            raise SplitRefused("order_printed", "The order already has prints")
+        if await line_counts.hold_stock(db, [line]) or (
+            check_only and await order_fulfilment.moved_line_ids(db, [line])
+        ):
+            raise SplitRefused("stock_moved", "The order line already has reserved stock or stock movements")
+        for queue in (AutoQueueItem, PrintQueueItem):
+            if await db.scalar(select(queue.id).where(queue.project_id == body.project_id).limit(1)) is not None:
+                raise SplitRefused("order_queued", "The order already has print queue entries")
     current = await db.scalar(
         LibraryFile.active().where(LibraryFile.id == file_id).execution_options(populate_existing=True)
     )
@@ -89,12 +94,26 @@ async def split_line(
         )
     ):
         raise SplitRefused("line_changed", "The order line has changed. Reopen the order and try again")
-    if old_ids and len(old_ids) != len(body.names):
-        raise SplitRefused("components_changed", "The new STL has a different number of solids")
-
     parts = ctx.parts_by_product[body.product_id]
     original_id = saved.get("original", body.part_id)
     original = next((p for p in parts if p.id == original_id), None)
+    if body.restore_whole:
+        if not old_ids or not saved.get("count") or original is None or original_id in line_parts:
+            raise SplitRefused("line_changed", "The order line has changed. Reopen the order and try again")
+        if check_only:
+            return []
+        edits = {line: {**dict.fromkeys(old_ids, 0), original_id: saved["count"]}}
+        await line_counts.lock(db, edits)
+        if not await line_counts.write(db, edits, actor=actor):
+            raise SplitRefused("line_changed", "The order line has changed. Reopen the order and try again")
+        line.stl_split_hints = {
+            **(line.stl_split_hints or {}),
+            str(file_id): {key: saved.get(key) for key in ("file", "drukarmy_file", "sha256", "at")},
+        }
+        line.stl_splits = {k: v for k, v in line.stl_splits.items() if k != str(file_id)} or None
+        return []
+    if old_ids and len(old_ids) != len(body.names):
+        raise SplitRefused("components_changed", "The new STL has a different number of solids")
     params = original.print_params if original is not None else None
     if source.drukarmy_file is not None and not typed(params):
         params = (
@@ -106,6 +125,9 @@ async def split_line(
 
     known = part_index(parts)
     by_name = {name_key(" ".join(part.name.split())): part for part in parts}
+    reusable = set(old_ids)
+    if source.suggested_split_names and source.split_names:
+        reusable.update(p.id for p in parts if p.name in source.split_names.values())
     last = max(p.sort_order for p in parts)
     chosen = []
     names = [" ".join(name.split()) if name is not None else None for name in body.names]
@@ -128,10 +150,12 @@ async def split_line(
                 raise SplitRefused("name_taken", "That solid already has a saved part name", index=i)
             if bound is None:
                 part = by_name.get(key) or known.get(key)
-                if part is not None and part.id not in old_ids:
+                if part is not None and part.id not in reusable:
                     raise SplitRefused("name_taken", "That name already belongs to a part", index=i)
         elif part is None:
             raise SplitRefused("name_invalid", "Enter a name for this solid", index=i)
+        if old_ids and (part is None or part.id not in old_ids):
+            raise SplitRefused("name_taken", "Choose one of the parts already in this split", index=i)
         if part is None:
             part = ProductPart(
                 product_id=body.product_id,
@@ -148,7 +172,7 @@ async def split_line(
         elif (
             part.kind != "printed"
             or part.ignored
-            or part.qty_per_unit
+            or (part.qty_per_unit and part.id not in old_ids)
             or part.id == original_id
             or part.id in seen_parts
             or (part.id in line_parts and part.id not in old_ids)
@@ -170,15 +194,14 @@ async def split_line(
             if not typed(part.print_params):
                 part.print_params = defaults
     await db.flush()
-    counts = {pid: line_parts[pid].per for pid in old_ids}
-    updates = dict.fromkeys(old_ids or [original_id], 0)
-    updates.update(
-        {p.id: counts.get(p.id, counts[old_ids[i]] if old_ids else source.count) for i, p in enumerate(chosen)}
-    )
-    edits = {line: updates}
-    await line_counts.lock(db, edits)
-    if not await line_counts.write(db, edits, actor=actor) and not old_ids:
-        raise SplitRefused("line_changed", "The order line has changed. Reopen the order and try again")
+    if not old_ids:
+        edits = {line: {original_id: 0, **{p.id: source.count for p in chosen}}}
+        await line_counts.lock(db, edits)
+        if not await line_counts.write(db, edits, actor=actor):
+            raise SplitRefused("line_changed", "The order line has changed. Reopen the order and try again")
+    if line.stl_split_hints:
+        line.stl_split_hints = {k: v for k, v in line.stl_split_hints.items() if k != str(file_id)} or None
+    now = datetime.now(UTC).replace(tzinfo=None).isoformat()
     line.stl_splits = {
         **(line.stl_splits or {}),
         str(file_id): {
@@ -186,6 +209,9 @@ async def split_line(
             "sha256": body.sha256,
             "parts": [p.id for p in chosen],
             "original": original_id,
+            "count": saved.get("count") if old_ids else source.count,
+            "at": now,
+            "rebound": now if old_ids or source.suggested_split_names else None,
             "drukarmy_file": source.drukarmy_file,
         },
     }

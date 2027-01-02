@@ -21,6 +21,7 @@ class PrintGroupFile(BaseModel):
     library_file_id: int | None = None
     component: AssemblyComponent | None = None
     split_names: dict[int, str] | None = None  # existing part names of an unsplit STL, by component index
+    suggested_split_names: bool = False
     previous_split_sha256: str | None = None
     #: None when the reader may not know it.
     name: str | None = None

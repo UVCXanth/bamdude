@@ -8,6 +8,7 @@ name = "order_stl_splits"
 
 async def upgrade(conn):
     await add_column(conn, "project_lines", f"stl_splits {json_column_type()}")
+    await add_column(conn, "project_lines", f"stl_split_hints {json_column_type()}")
 
 
 async def replay(conn):
