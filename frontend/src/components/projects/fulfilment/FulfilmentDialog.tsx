@@ -12,6 +12,7 @@ import { canTakeStock, canWriteOff } from '../../../utils/workshopRights';
 import { Button } from '../../Button';
 import { PackingEditor } from './PackingEditor';
 import { NpPreview } from './NpPreview';
+import { privateName } from './useDirectoryMatch';
 import { validPacking } from './packing';
 import type { BoxGroup, NpCreate } from '../../../api/client';
 import { parcelContents } from '../../drukarmy/parcelContents';
@@ -465,6 +466,7 @@ function FulfilmentForm({
           <Button id={cancelId} variant="secondary" onClick={onClose} disabled={pending}>
             {t('common.cancel')}
           </Button>
+          {booking?.private_recipient && <p className="text-sm">{t('npBatch.contactDetails', { ...privateName(recipient.name), phone: recipient.phone })}</p>}
           {booking && <Button variant="secondary" disabled={pending} onClick={() => setBooking(null)}>
             {t('npBatch.remove', { price: booking.expected_uah })}
           </Button>}

@@ -14458,8 +14458,9 @@ export interface NpEstimate {
 export interface NpCreate {
   operation: string;
   route: NpRoute;
-  recipient: string;
-  contact: string;
+  recipient?: string;
+  contact?: string;
+  private_recipient?: boolean;
   description: string;
   expected_uah: string;
 }

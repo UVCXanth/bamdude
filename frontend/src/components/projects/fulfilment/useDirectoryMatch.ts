@@ -10,6 +10,13 @@ const phone = (s?: string | null) => {
   return /^0\d{9}$/.test(digits) ? '38' + digits : /^380\d{9}$/.test(digits) ? digits : '';
 };
 
+/** The surname and first name a new contact is saved with, in that order; the server's `private_name`. */
+export function privateName(name?: string | null) {
+  const parts = (name ?? '').replace(/[`´‘’ʼ′]/g, "'").trim().split(/\s+/);
+  const ukrainian = parts.every((p) => p.length <= 36 && /^[А-ЩЬЮЯЄІЇҐа-щьюяєіїґ]+(?:[-'][А-ЩЬЮЯЄІЇҐа-щьюяєіїґ]+)*$/.test(p));
+  return ukrainian && (parts.length === 2 || parts.length === 3) ? { family: parts[0], given: parts[1] } : null;
+}
+
 function branchHint(value?: string | null) {
   const label = clean(value).split(':')[0];
   const number = label.match(/(?:№|#)\s*(\d+)(?=\s|$|[,;(])/u)?.[1] ??
@@ -38,7 +45,8 @@ export function deliveryHints(person?: FulfilmentRecipient, source?: DrukArmyRec
       return !!point.kind && point.kind === actual.kind && !!point.number && actual.number === point.number;
     },
     recipients: (row: NpEntry) => !!name && clean(row.name) === name && (!row.phone || (!!number && phone(row.phone) === number)),
-    contacts: (row: NpEntry) => !!number && phone(row.phone) === number,
+    contacts: (row: NpEntry) => !!number && phone(row.phone) === number &&
+      (!name || clean(row.name) === name || clean(row.name).split(' ').slice(0, 2).join(' ') === name),
   };
 }
 

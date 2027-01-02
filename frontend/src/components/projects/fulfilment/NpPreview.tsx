@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { api, type BoxGroup, type DrukArmyRecipient, type FulfilmentRecipient, type NpCreate, type NpRoute } from '../../../api/client';
 import { Select } from '../../Select';
-import { deliveryHints, useDirectoryMatch } from './useDirectoryMatch';
+import { deliveryHints, privateName, useDirectoryMatch } from './useDirectoryMatch';
 import { useAuth } from '../../../contexts/AuthContext';
 import { NpLookup } from '../../Origins';
 import { Button } from '../../Button';
@@ -68,6 +68,11 @@ export function NpPreview({ boxes, units, suggestedContents = '', person, source
   const recipients = useDirectoryMatch(booking && !!source, user?.id, 'recipients', hints.name, hints.recipients);
   const contacts = useDirectoryMatch(booking && !!source, user?.id, 'contacts', hints.number, hints.contacts, recipients.value);
   const city = cities.value, branch = branches.value, recipient = recipients.value, contact = contacts.value;
+  const [privateChoice, setPrivateChoice] = useState('');
+  const privateKey = JSON.stringify([user?.id, hints.name, hints.number]);
+  const canAdd = booking && !contact;
+  const add = canAdd && privateChoice === privateKey;
+  const newPerson = hints.number ? privateName(person?.name) : null;
   const route: NpRoute = { declared_uah: declared, origin: origin?.name ?? '', city, branch, units, packing: { groups: boxes } };
   const priceKey = validValue && enabled && city && branch && boxes.length && validPacking(boxes, units)
     ? JSON.stringify(route) : '';
@@ -102,9 +107,19 @@ export function NpPreview({ boxes, units, suggestedContents = '', person, source
         <div className="grid gap-2 sm:grid-cols-2">
           <DirectoryField field={cities} reset={branches.reset} />
           {city && <DirectoryField key={city} field={branches} />}
-          {booking && <DirectoryField field={recipients} reset={contacts.reset} />}
-          {booking && recipient && <DirectoryField key={recipient} field={contacts} />}
+          {booking && !add && <DirectoryField field={recipients} reset={contacts.reset} />}
+          {booking && !add && recipient && <DirectoryField key={recipient} field={contacts} />}
         </div>
+        {canAdd && !recipients.loading && !contacts.loading && (
+          <div className="space-y-1 rounded-lg bg-bambu-dark p-3">
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={!!add} onChange={event => setPrivateChoice(event.target.checked ? privateKey : '')} />
+              {t('npBatch.newContact')}
+            </label>
+            {add && newPerson && <p className="text-sm">{t('npBatch.contactDetails', { ...newPerson, phone: person?.phone })}</p>}
+            {add && !newPerson && <p role="alert" className="text-sm text-amber-400">{t('npBatch.contactInvalid')}</p>}
+          </div>
+        )}
         {booking && <label className="block">{t('npBatch.contents')}
           <input className="block w-full rounded bg-bambu-dark p-2" value={description} maxLength={100}
             onChange={e => setDescription(e.target.value)} />
@@ -120,8 +135,8 @@ export function NpPreview({ boxes, units, suggestedContents = '', person, source
               <div className="mt-2 space-y-2">
                 <p>{t('npBatch.once')}</p>
                 <Button type="button" variant="secondary" size="sm"
-                  disabled={!priceKey || !recipient || !contact || description.trim().length < 2}
-                  onClick={() => confirm({ operation: newOperationId(), route, recipient, contact,
+                  disabled={!priceKey || (add ? !newPerson : !recipient || !contact) || description.trim().length < 2}
+                  onClick={() => confirm({ operation: newOperationId(), route, ...(add ? { private_recipient: true } : { recipient, contact }),
                     description: description.trim(), expected_uah: info.cost_uah! })}>
                   {t('npBatch.include', { price: info.cost_uah })}
                 </Button>
