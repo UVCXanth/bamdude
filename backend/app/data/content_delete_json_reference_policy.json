@@ -144,6 +144,11 @@
     "column": "np_origins",
     "policy": "This person's own dispatch locations: names, a phone, an amount and the carrier's identifiers. It names no row, and goes with the account."
   },
+  "users.parcel_profiles": {
+    "table": "users",
+    "column": "parcel_profiles",
+    "policy": "This person's own print profiles for parcel labels: names, copies and paper. It names no row, and goes with the account."
+  },
   "users.inbox_events": {
     "table": "users",
     "column": "inbox_events",

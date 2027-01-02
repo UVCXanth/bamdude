@@ -51,3 +51,13 @@ Preserve the original bytes at place zero. The disposable PDFium child checks pa
 Close the transaction before the request and rendering. Recheck the owner, operation, carrier reference, waybill and place count under the dispatch lock, including the SQLite write lock. Store the full set together in m349's parcel documents. A repeated request reads the current set locally. Retired pages cannot be read through the marking routes or the PrintArmy sticker routes.
 
 Guard: `test_np_markings.py`, `test_pdf_thumbnail.py`. Vault: `inv-np-markings-complete-verified-set`.
+
+## Parcel sheets preserve the size of each original PDF page
+
+Profiles are ordered per shipper (m351). The first profile is the default. An empty profile prints nothing. Saving a profile or downloading a sheet never books a shipment or sends a job to a printer. A shipper can use PrintArmy stickers without a Nova Poshta key.
+
+Use a booking's place count only when its waybill matches the dispatch note after normalisation. Otherwise count the packed boxes or fall back to one. A Nova Poshta sheet also requires the current booking owner. For PrintArmy, require a confirmed report with the same waybill. Use only current documents for this note.
+
+The numbered carrier copies are already pictures. To avoid resampling the bars, take the requested pages from the saved original (place zero) and place each as a PDF form with translation alone. Repeat the same sticker for PrintArmy. Centre each label in its cell and never scale it. The carrier's 100 mm form comes on a page of about 101 × 101.5 mm, so a page may be up to a millimetre larger than the paper (`parcel_profiles.SLACK_MM`) and loses only its blank margin; a larger one is refused. Use the same isolated child and limits as for the markings, with a 24 MiB limit for the complete sheet. Keep all PDF parsing out of the web server.
+
+Guard: `test_np_markings.py`, `test_drukarmy_shipping_api.py`, `test_migration_m351.py`. Vault: `inv-parcel-sheet-keeps-the-original-size`.

@@ -1,5 +1,7 @@
 # Development and testing dependencies
 pytest>=8.0.0
+# Read the actual printed Code 128 modules back from the synthetic parcel sheets.
+zxing-cpp>=2.3,<4
 pytest-asyncio>=0.23.0
 pytest-cov>=4.1.0
 pytest-xdist>=3.5.0

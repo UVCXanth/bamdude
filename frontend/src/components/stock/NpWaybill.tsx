@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../../api/client';
 import { useAuth } from '../../contexts/AuthContext';
+import { ParcelProfiles } from './ParcelProfiles';
 import { Markings } from './Markings';
 import { Button } from '../Button';
 
@@ -46,8 +47,10 @@ export function NpWaybill({ id, waybill }: { id: number; waybill: string | null 
     ['np_same_phone', 'np_window', 'np_original', 'np_unavailable'].includes(releaseError.code ?? '');
   const failure = query.error ?? releaseError ?? retry.error ?? link.error;
   if (!user) return null;
+  const numberOnNote = (waybill || query.data?.waybill || '').replace(/[ .-]/g, '');
   return (
     <>
+    {/^[0-9]{14}$/.test(numberOnNote) && <ParcelProfiles key={numberOnNote} id={id} waybill={numberOnNote} />}
     <details className="my-2 space-y-2 text-sm" onToggle={e => { setOpen(e.currentTarget.open); if (!e.currentTarget.open) release.reset(); }}>
       <summary className="cursor-pointer font-medium">{t('npBill.title')}</summary>
       {query.data?.refused && query.data.can_retry && !waybill && !query.data.waybill && <>

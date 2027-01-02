@@ -50,36 +50,48 @@ def fetch(secret, ref):
         conn.close()
 
 
-def split(data: bytes, places: int, waybill: str) -> list[bytes]:
-    if not 1 <= places <= 50 or len(data) > LIMIT:
-        raise InvalidMarkings
+def run_pdf_child(root: Path, mode: str, payload: bytes) -> None:
+    """Apply the same process and memory limits when composing sheets from the carrier original."""
     interpreter, env = contained_interpreter(
         {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR", "PATH", "LANG") if k in os.environ}
     )
+    try:
+        with subprocess.Popen(
+            [interpreter, "-I", str(Path(__file__).resolve().with_name("np_marking_child.py")), mode],
+            cwd=root,
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ) as child:
+            # The child waits on stdin before opening the PDF. Never parse outside the Windows Job.
+            try:
+                job = WorkerContainment.attach(child.pid, job_memory_limit=768 << 20)
+                try:
+                    child.communicate(payload, timeout=18)
+                finally:
+                    job.close()
+            finally:
+                if child.poll() is None:
+                    child.kill()
+            if mode == "sheet" and child.returncode == 2:
+                raise HTTPException(
+                    422, "The label does not fit on this paper at its original size. Choose a larger sheet."
+                )
+            if child.returncode:
+                raise InvalidMarkings
+    except (OSError, subprocess.SubprocessError, WorkerContainmentError):
+        raise InvalidMarkings from None
+
+
+def split(data: bytes, places: int, waybill: str) -> list[bytes]:
+    if not 1 <= places <= 50 or len(data) > LIMIT:
+        raise InvalidMarkings
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         (root / "original.pdf").write_bytes(data)
         try:
-            with subprocess.Popen(
-                [interpreter, "-I", str(Path(__file__).resolve().with_name("np_marking_child.py")), str(places)],
-                cwd=root,
-                env=env,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            ) as child:
-                # The child waits on stdin before opening the PDF. Never parse outside the Windows Job.
-                try:
-                    job = WorkerContainment.attach(child.pid, job_memory_limit=768 << 20)
-                    try:
-                        child.communicate(waybill.encode("ascii"), timeout=18)
-                    finally:
-                        job.close()
-                finally:
-                    if child.poll() is None:
-                        child.kill()
-                if child.returncode:
-                    raise InvalidMarkings
+            run_pdf_child(root, str(places), waybill.encode("ascii"))
             files = [root / f"{i + 1}.pdf" for i in range(places)]
             if (
                 any(p.is_symlink() or not p.is_file() or p.stat().st_size > 4 << 20 for p in files)
@@ -89,7 +101,7 @@ def split(data: bytes, places: int, waybill: str) -> list[bytes]:
             pages = [p.read_bytes() for p in files]
             if len(set(pages)) == places and all(p.startswith(b"%PDF-") for p in pages):
                 return pages
-        except (OSError, subprocess.SubprocessError, WorkerContainmentError):
+        except OSError:
             pass
     raise InvalidMarkings
 
