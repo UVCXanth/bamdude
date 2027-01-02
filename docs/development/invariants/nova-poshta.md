@@ -31,3 +31,13 @@ A local administrator may release an unknown reservation only if the owner is go
 Typing and pricing only read the address book. Only on explicit dispatch with `BAMDUDE_NP_CREATE` can `ask` add a private contact, after checking the price and before the first local write. The window shows the surname and the first name apart before the press. Send Ukrainian names with one kind of apostrophe and include MiddleName even if empty. Use the outer Ref from CounterpartyGeneral.save for Recipient, ContactPerson.data[0].Ref for ContactRecipient and the priced city and branch references. After a lost answer read again instead of repeating the write. An address book too long to be read to its end does not stop a new recipient: saving a person who is there already gives the same contact. Refusal, uncertainty or ambiguity stops the dispatch. A contact can outlive a failed local transaction, so look for it on each new attempt.
 
 Guard: `test_order_fulfilment_api.py`, `test_np_directory.py`, `test_np_booking.py`, `test_drukarmy_reports.py`. Vault: `inv-np-asked-before-the-dispatch-writes`.
+
+## Saved parcel documents belong to the dispatch note and never change
+
+Only the signed-in operator allowed to issue goods may save or read a sticker. Save only the server-rendered PDF after rechecking the report and the locked dispatch note; on SQLite the lock is `take_write_lock`, or a number changed between the check and the insert would leave a version that no change retired. Keep one version per issue, kind, place and version number. Place zero covers the whole batch. A repeat reads the current version without contacting PrintArmy.
+
+Compare the Nova Poshta number through `drukarmy_shipping.key` and store that key. Retire versions when the number changes, even if the first number later returns. A change of formatting keeps them current. Historical downloads remain available for the life of the dispatch note.
+
+The PDFs contain the recipient's name, phone number and address and are part of every database backup.
+
+Guard: `test_drukarmy_shipping_api.py`. Vault: `inv-parcel-documents-never-change`.
