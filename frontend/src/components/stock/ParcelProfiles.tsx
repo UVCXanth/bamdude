@@ -4,13 +4,15 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, type ParcelProfile, type ParcelRule } from '../../api/client';
 import { useAuth } from '../../contexts/AuthContext';
 import { Select } from '../Select';
+import { newOperationId } from '../../utils/swapCompatibility';
+import { ConfirmModal } from '../ConfirmModal';
 import { Button } from '../Button';
 
 const field = 'rounded border border-bambu-gray/40 bg-bambu-dark p-2 text-white';
 const blank: ParcelProfile = { name: '', rules: [] };
 
 export function ParcelProfiles({ id, waybill }: { id: number; waybill: string }) {
-  const { user } = useAuth();
+  const { user, hasPermission } = useAuth();
   const [open, setOpen] = useState(false);
   const [edit, change] = useState<ParcelProfile | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -19,6 +21,33 @@ export function ParcelProfiles({ id, waybill }: { id: number; waybill: string })
   const client = useQueryClient();
   const queryKey = ['parcel-profiles', user?.id];
   const prefs = useQuery({queryKey, queryFn: api.parcelProfiles, enabled: open && !!user, retry: false, gcTime: 0});
+  const [pending, setPending] = useState<ParcelRule | null>(null);
+  const [operation, setOperation] = useState('');
+  const canPrint = hasPermission('label_jobs:create') && hasPermission('label_devices:read');
+  const devices = useQuery({
+    queryKey: ['parcel-devices', user?.id], queryFn: api.getLabelDevices,
+    enabled: open && canPrint, retry: false, gcTime: 0,
+  });
+  const queues = canPrint ? devices.data?.filter(d => d.enabled && d.driver === 'windows-queue') ?? [] : [];
+  const send = useMutation({
+    retry: false,
+    mutationFn: (rule: ParcelRule) => {
+      const key = newOperationId();
+      setOperation(key);
+      return api.submitParcel(id, rule, waybill, key, place ? Number(place) : undefined);
+    },
+  });
+  const status = useQuery({
+    queryKey: ['parcel-status', user?.id, operation],
+    queryFn: () => api.parcelPrintStatus(operation),
+    enabled: open && !!operation && !send.isPending,
+    retry: false, gcTime: 0,
+    refetchInterval: query => query.state.data?.some(job =>
+      ['queued', 'claimed'].includes(job.state) || job.error === 'parcel_unconfirmed'
+    ) && query.state.dataUpdateCount < 125 ? 5000 : false,
+  });
+  const results = status.data?.length ? status.data : send.data;
+  const destination = queues.find(d => d.installation_id === pending?.destination);
   const list = prefs.data?.profiles ?? [];
   const profile = edit ?? list[0] ?? blank;
   const save = useMutation({mutationFn: api.saveParcelProfiles, retry: false,
@@ -82,7 +111,7 @@ export function ParcelProfiles({ id, waybill }: { id: number; waybill: string })
             </Select>
           </label>
           <label className="flex items-center gap-2">{t('pp.sheet')}
-            <Select value={rule.sheet} onChange={e => update(i, { sheet: e.target.value as ParcelRule['sheet'] })}>
+            <Select value={rule.sheet} onChange={e => update(i, { sheet: e.target.value as ParcelRule['sheet'], destination: 'PDF' })}>
               <option value="101">{t('pp.thermal')}</option>
               <option value="A4">{t('pp.a4')}</option>
               <option value="A3">{t('pp.a3')}</option>
@@ -96,6 +125,20 @@ export function ParcelProfiles({ id, waybill }: { id: number; waybill: string })
             <label><input type="checkbox" checked={rule.grid}
               onChange={e => update(i, { grid: e.target.checked })} /> {t('pp.grid')}</label>
           </>}
+          {canPrint && (queues.length > 0 || rule.destination !== 'PDF') && (
+            <label className="grid gap-1">{t('desktop.queue')}
+              <Select value={rule.destination} onChange={e => update(i, { destination: e.target.value })}>
+                <option value="PDF">{t('desktop.file')}</option>
+                {rule.destination !== 'PDF' && !queues.some(d => d.installation_id === rule.destination && d.cassette_barcode === rule.sheet) &&
+                  <option disabled value={rule.destination}>{t('desktop.missing')}</option>}
+                {queues.filter(d => d.cassette_barcode === rule.sheet).map(d =>
+                  <option key={d.id} value={d.installation_id}>{d.name || d.model} · {d.installation_id.slice(-6)}</option>)}
+              </Select>
+            </label>
+          )}
+          {queues.some(d => d.installation_id === rule.destination && d.cassette_barcode === rule.sheet) &&
+            <Button type="button" size="sm" disabled={!!operation || send.isPending}
+              onClick={() => setPending(rule)}>{t('desktop.send')}</Button>}
           <Button type="button" size="sm" disabled={download.isPending} onClick={() => download.mutate(rule)}>{t('pp.pdf')}</Button>
           <Button type="button" size="sm" variant="secondary" onClick={() => update(i)}>{t('pp.remove')}</Button>
         </fieldset>)}
@@ -112,6 +155,29 @@ export function ParcelProfiles({ id, waybill }: { id: number; waybill: string })
           onClick={() => save.mutate(rest)}>{t('pp.delete')}</Button>}
       </div>
     </>}
+    {pending && <ConfirmModal
+      title={t('desktop.send')}
+      message={t('desktop.confirm', {
+        printer: destination?.name || destination?.model, suffix: pending.destination.slice(-6),
+        sheet: t(pending.sheet === '101' ? 'pp.thermal' : pending.sheet === 'A4' ? 'pp.a4' : 'pp.a3'),
+        kind: t(pending.kind === 'drukarmy' ? 'pp.da' : 'pp.np'),
+        place: place || t('desktop.all'), copies: pending.copies,
+      })}
+      confirmText={t('desktop.send')} variant="default"
+      confirmDisabled={!destination || send.isPending || !!operation}
+      onCancel={() => setPending(null)}
+      onConfirm={() => { setPending(null); send.mutate(pending); }}
+    />}
+    {operation && <div role="status" className="space-y-2">
+      {results?.map(job => <p key={job.id}>#{job.id} · {job.error === 'parcel_unconfirmed'
+        ? t('desktop.unconfirmed') : t(`desktop.${job.state}`, { defaultValue: job.state })}</p>)}
+      {send.error instanceof ApiError && !results?.length && <p>{send.error.message}</p>}
+      {(status.isError || (!send.isPending && !status.isPending && !results?.length)) && <p>{t('desktop.unknown')}</p>}
+      <Button size="sm" type="button" variant="secondary" disabled={send.isPending || status.isFetching}
+        onClick={() => status.refetch()}>{t('desktop.refresh')}</Button>
+      <Button size="sm" type="button" variant="secondary" disabled={send.isPending}
+        onClick={() => { setOperation(''); send.reset(); }}>{t('desktop.clear')}</Button>
+    </div>}
     {error && <p role="alert">{error instanceof ApiError ? error.message : t('pp.error')}</p>}
   </details>;
 }

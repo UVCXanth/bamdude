@@ -6,7 +6,7 @@ import { ParcelProfiles } from '../../../components/stock/ParcelProfiles';
 
 vi.mock('../../../contexts/AuthContext', async (original) => ({
   ...await original<typeof import('../../../contexts/AuthContext')>(),
-  useAuth: () => ({ user: { id: 7 } }),
+  useAuth: () => ({ user: { id: 7 }, hasPermission: () => true }),
 }));
 
 const waybill = '20450000000001';
@@ -16,6 +16,9 @@ const carrier: ParcelRule = {
 const profiles = [{ name: 'Desk', rules: [carrier] }];
 
 function open(configured: boolean) {
+  vi.spyOn(api, 'getLabelDevices').mockResolvedValue([{
+    id: 1, model: 'Thermal', enabled: true, driver: 'windows-queue', installation_id: 'win:slot:abcdef', cassette_barcode: '101',
+  } as Awaited<ReturnType<typeof api.getLabelDevices>>[number]]);
   vi.spyOn(api, 'parcelProfiles').mockResolvedValue({ profiles, configured });
   render(<ParcelProfiles id={42} waybill={waybill} />);
   fireEvent.click(screen.getByText('Print profiles'));
@@ -44,5 +47,26 @@ describe('Parcel profiles', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Choose a larger sheet.');
     expect(request).toHaveBeenCalledExactlyOnceWith(42, { ...carrier, sheet: 'A4', copies: 3 }, waybill, 2);
+  });
+
+  it('confirms the exact slot and refreshes a late success without submitting twice', async () => {
+    const rows = [{ id: 7, state: 'failed', error: 'parcel_unconfirmed' }];
+    const submit = vi.spyOn(api, 'submitParcel').mockResolvedValue(rows);
+    const status = vi.spyOn(api, 'parcelPrintStatus').mockResolvedValue(rows);
+    open(true);
+    fireEvent.change(await screen.findByLabelText('Desktop queue'), { target: { value: 'win:slot:abcdef' } });
+    const openDialog = () => fireEvent.click(screen.getByRole('button', { name: 'Print via Bridge' }));
+    openDialog();
+    expect(await screen.findByText(/Thermal · abcdef.*copies 1/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(submit).not.toHaveBeenCalled();
+    openDialog();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Print via Bridge' }).at(-1)!);
+    expect(await screen.findByText(/Bridge has not confirmed/)).toBeInTheDocument();
+    status.mockResolvedValue([{ id: 7, state: 'submitted', error: null }]);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh status' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh status' }));
+    expect(await screen.findByText(/Submitted to driver/)).toBeInTheDocument();
+    expect(submit).toHaveBeenCalledOnce();
   });
 });

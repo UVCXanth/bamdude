@@ -205,7 +205,7 @@ export function LabelTemplatePickerModal({
     queryFn: api.getLabelDevices,
     enabled: isOpen && deviceLabels,
   });
-  const devices = (allDevices ?? []).filter((d: LabelDevice) => d.enabled);
+  const devices = (allDevices ?? []).filter((d: LabelDevice) => d.enabled && d.driver !== 'windows-queue');
 
   // The catalogue, which is the whole point: adding a design adds an option
   // here, and renaming one renames it. Sheets are paper and only ever apply to
