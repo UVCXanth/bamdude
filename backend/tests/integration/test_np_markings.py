@@ -188,3 +188,72 @@ async def test_recheck_after_rendering(committing_client, db_session, monkeypatc
     monkeypatch.setattr(labels.label_gate, "draw", change_number)
     assert (await committing_client.post(url + "?operation=" + row.operation)).status_code == 404
     assert not await db_session.scalar(select(ParcelDocument.id).where(ParcelDocument.issue_id == row.issue_id))
+
+
+@pytest.mark.asyncio
+async def test_personal_print_profiles(committing_client):
+    path = "/api/v1/nova-poshta/profiles"
+    assert (await committing_client.get(path)).json() == {"profiles": [], "configured": False}
+    profile = {"name": "desk", "rules": [{"kind": "drukarmy", "copies": 2}]}
+    result = await committing_client.put(path, json={"profiles": [profile, {"name": "off", "rules": []}]})
+    assert result.status_code == 200
+    assert result.json() == (await committing_client.get(path)).json()
+    assert result.json()["profiles"][1]["rules"] == []
+    assert (await committing_client.put(path, json={"profiles": [profile, profile]})).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_select_place_from_original(committing_client, booking, monkeypatch):
+    import pypdfium2 as pdfium
+
+    row, path = booking
+    sheet = path.removesuffix("/markings") + "/sheet.pdf"
+    request = {"rule": {"kind": "nova_poshta", "sheet": "A4", "copies": 2}, "waybill": WAYBILL, "place": 2}
+    assert (await committing_client.post(sheet, json=request)).status_code == 409
+    monkeypatch.setattr(labels, "fetch", lambda *_: batch([1, 2, 3]))
+    assert (await committing_client.post(path + "?operation=" + row.operation)).status_code == 200
+    assert (await committing_client.post(sheet, json={**request, "waybill": "20450000000002"})).status_code == 409
+    assert (await committing_client.post(sheet, json={**request, "place": 4})).status_code == 422
+    response = await committing_client.post(sheet, json=request)
+    assert response.status_code == 200, response.text[:120] if response.status_code != 200 else ""
+    assert "no-store" in response.headers["cache-control"]
+    with pdfium.PdfDocument(response.content) as doc:
+        assert len(doc) == 1
+        page = doc[0]
+        # A flattened page has no text. Only the second page of the original may occur here.
+        digits = "".join(page.get_textpage().get_text_bounded().split())
+        assert digits.count(WAYBILL + "0001") == 2
+        assert digits.count(WAYBILL) == 2
+    request["rule"]["sheet"] = "101"
+    # The carrier's 101.5 mm page must not silently shrink to fit a thermal label.
+    assert (await committing_client.post(sheet, json=request)).status_code == 422
+
+
+@pytest.mark.parametrize("paper", ["101", "A4", "A3"])
+def test_original_barcode_survives_at_printer_resolution(paper):
+    import pypdfium2 as pdfium
+    import zxingcpp
+    from reportlab.graphics.barcode.code128 import Code128
+    from reportlab.lib.units import mm
+
+    from backend.app.services.parcel_profiles import Rule, sheet
+
+    buf = io.BytesIO()
+    pdf = canvas.Canvas(buf, pagesize=(100 * mm, 100 * mm))
+    Code128(WAYBILL, barWidth=0.40 * mm, barHeight=20 * mm).drawOn(pdf, 10 * mm, 40 * mm)
+    pdf.save()
+    rule = Rule(kind="nova_poshta", sheet=paper, grid=False)
+    rendered = sheet(rule, buf.getvalue(), [0], 1)
+    with pdfium.PdfDocument(rendered) as document:
+        page = document[0]
+        width, height = page.get_size()
+        (form,) = page.get_objects(max_depth=1)
+        matrix = form.get_matrix()
+        assert (matrix.a, matrix.b, matrix.c, matrix.d) == (1, 0, 0, 1)
+        assert (matrix.e, matrix.f) == pytest.approx(((width - 100 * mm) / 2, (height - 100 * mm) / 2), abs=0.001)
+        for dpi in (203, 300):
+            bitmap = page.render(scale=dpi / 72, grayscale=True)
+            try:
+                assert [code.text for code in zxingcpp.read_barcodes(bitmap.to_pil())] == [WAYBILL]
+            finally:
+                bitmap.close()

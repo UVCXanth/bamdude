@@ -1,6 +1,7 @@
 """Single-use PDFium child for a bounded batch fetched from the carrier. No credentials or forms."""
 
 import io
+import json
 import os
 import sys
 from pathlib import Path
@@ -26,13 +27,17 @@ def check_place(page, number: int, places: int, waybill: str) -> None:
         text.close()
 
 
-def split(places: int, waybill: str) -> None:
+def limits(*, sheet: bool) -> None:
     if sys.platform == "linux":
         import resource
 
         resource.setrlimit(resource.RLIMIT_AS, (768 << 20, 768 << 20))
         resource.setrlimit(resource.RLIMIT_CPU, (12, 12))
-        resource.setrlimit(resource.RLIMIT_FSIZE, (4 << 20, 4 << 20))
+        maximum = (24 if sheet else 4) << 20
+        resource.setrlimit(resource.RLIMIT_FSIZE, (maximum, maximum))
+
+
+def split(places: int, waybill: str) -> None:
 
     import pypdfium2 as pdfium
     from reportlab.lib.utils import ImageReader
@@ -75,8 +80,53 @@ def split(places: int, waybill: str) -> None:
         document.close()
 
 
-if __name__ == "__main__":
-    number = sys.stdin.buffer.read(15)
-    if len(number) != 14 or not number.isdigit():
+def compose(width, height, grid, indices, source_pages):
+    """Place PDF pages as form XObjects. All coordinates are PDF points, with translation only."""
+    import pypdfium2 as pdfium
+
+    if not 1 <= len(indices) <= 100 or not 1 <= source_pages <= 50:
         raise ValueError
-    split(int(sys.argv[1]), number.decode("ascii"))
+    with pdfium.PdfDocument("original.pdf") as source, pdfium.PdfDocument.new() as output:
+        if len(source) != source_pages or any(i < 0 or i >= len(source) for i in indices):
+            raise ValueError
+        sizes = {i: source.get_page_size(i) for i in set(indices)}
+        cell_w = max(w for w, _ in sizes.values())
+        cell_h = max(h for _, h in sizes.values())
+        # Allow only PDF decimal roundoff (0.001 pt is less than 0.0004 mm).
+        if cell_w > width + 0.001 or cell_h > height + 0.001:
+            sys.exit(2)
+        if min(min(size) for size in sizes.values()) < 1:
+            raise ValueError
+        cols = max(1, int((width + 0.001) / cell_w)) if grid else 1
+        rows = max(1, int((height + 0.001) / cell_h)) if grid else 1
+        forms = {i: source.page_as_xobject(i, output) for i in sizes}
+        try:
+            for start in range(0, len(indices), rows * cols):
+                page = output.new_page(width, height)
+                try:
+                    for slot, i in enumerate(indices[start : start + rows * cols]):
+                        w, h = sizes[i]
+                        x = (slot % cols + 0.5) * width / cols - w / 2
+                        y = height - (slot // cols + 0.5) * height / rows - h / 2
+                        obj = forms[i].as_pageobject()
+                        obj.set_matrix(pdfium.PdfMatrix().translate(x, y))
+                        page.insert_obj(obj)
+                    page.gen_content()
+                finally:
+                    page.close()
+            output.save("sheet.pdf")
+        finally:
+            for form in forms.values():
+                form.close()
+
+
+if __name__ == "__main__":
+    sheet = sys.argv[1] == "sheet"
+    limits(sheet=sheet)
+    if sheet:
+        compose(**json.loads(sys.stdin.buffer.read(2048)))
+    else:
+        number = sys.stdin.buffer.read(15)
+        if len(number) != 14 or not number.isdigit():
+            raise ValueError
+        split(int(sys.argv[1]), number.decode("ascii"))

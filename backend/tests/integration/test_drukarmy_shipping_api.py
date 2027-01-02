@@ -503,3 +503,30 @@ async def test_the_strip_without_the_right_to_ship(ships):
     await ships.db.commit()
     (take,) = await strip(ships)
     assert (take["can_order"], [one["actions"] for one in take["shipments"]]) == (False, [[]])
+
+
+async def test_printarmy_sheet_ignores_previous_waybill_place_count(ships):
+    from uuid import uuid4
+
+    import pypdfium2 as pdfium
+
+    from backend.app.models.stock_issue import NpBooking
+
+    recipient = {"name": "Тест Отримувач", "phone": "0000000000", "delivery_details": "Тестове відділення №12"}
+    await ships.goes(8, waybill="20 4500 1234 5678", recipient=recipient)
+    client = ships.farm.client
+    saved = await client.post(f"{API}/reports/{ships.report}/documents/sticker", json={"waybill": A})
+    assert saved.status_code == 200
+    issue = await ships.db.get(StockIssue, ships.issue)
+    ships.db.add(
+        NpBooking(issue_id=issue.id, owner=str(uuid4()), operation=str(uuid4()), places=7, waybill=B, request_data={})
+    )
+    sheet = f"/api/v1/nova-poshta/issues/{issue.id}/sheet.pdf"
+    rule = {"kind": "drukarmy", "sheet": "101"}
+    for count in (2, 1):
+        issue.packing = {"groups": [{"count": count}]} if count > 1 else None
+        await ships.db.commit()
+        result = await client.post(sheet, json={"rule": rule, "waybill": A})
+        assert result.status_code == 200, result.text[:120] if result.status_code != 200 else ""
+        with pdfium.PdfDocument(result.content) as doc:
+            assert len(doc) == count
