@@ -14481,6 +14481,9 @@ export const api = {
     request<void>(`/nova-poshta/issues/${id}/release`, { method: 'POST', body: JSON.stringify({ operation, confirmed }) }),
   retryNpBooking: (id: number, operation: string) =>
     request<NpBooking>(`/nova-poshta/issues/${id}/retry`, { method: 'POST', body: JSON.stringify({ operation }) }),
+  npMarkings: (id: number) => request<{ id: number; place: number; version: number }[]>(`/nova-poshta/issues/${id}/markings`),
+  obtainMarkings: (id: number, operation: string) => request(`/nova-poshta/issues/${id}/markings?operation=${encodeURIComponent(operation)}`, { method: 'POST' }),
+  marking: (id: number, place: number) => fetchAuthorizedBlob(`${API_BASE}/nova-poshta/issues/${id}/markings/${place}.pdf`),
   npBooking: (id: number) => request<NpBooking | null>(`/nova-poshta/issues/${id}`),
   npAttach: (id: number, operation: string, number: string) =>
     request<NpBooking>(`/nova-poshta/issues/${id}/attach`, { method: 'POST', body: JSON.stringify({ operation, number }) }),

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../../api/client';
 import { useAuth } from '../../contexts/AuthContext';
+import { Markings } from './Markings';
 import { Button } from '../Button';
 
 export function NpWaybill({ id, waybill }: { id: number; waybill: string | null }) {
@@ -68,7 +69,10 @@ export function NpWaybill({ id, waybill }: { id: number; waybill: string | null 
             release.mutate({ operation, confirmed: canConfirm });
           }}>{canConfirm ? t('npBill.releaseAnyway') : t('npBill.release')}</Button>}
       </>}
-      {query.data?.waybill ? <><p>{t('npBill.linked', { number: query.data.waybill, places: query.data.places })}</p></> :
+      {query.data?.waybill ? <>
+        <p>{t('npBill.linked', { number: query.data.waybill, places: query.data.places })}</p>
+        {open && !query.isError && <Markings key={query.data.operation} booking={query.data} />}
+      </> :
         query.isSuccess && !query.data?.release_only && <div className="flex flex-wrap items-center gap-2">
           <input className="rounded border border-bambu-gray/40 bg-bambu-dark p-2 text-white" inputMode="numeric"
             aria-label={t('npBill.number')} maxLength={14} value={number} onChange={e => setNumber(e.target.value.trim())} />
