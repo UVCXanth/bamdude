@@ -147,6 +147,9 @@ class LabelDeviceReport(BaseModel):
     a bridge that could set ``enabled`` would be adopting itself.
     """
 
+    sheet: str | None = None
+    printable_width_mm: float | None = None
+    printable_height_mm: float | None = None
     installation_id: str = Field(min_length=1, max_length=64)
     driver: str = "niimbot"
     model: str | None = None
