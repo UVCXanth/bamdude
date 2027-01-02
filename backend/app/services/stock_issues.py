@@ -26,6 +26,7 @@ from sqlalchemy.orm import selectinload
 
 from backend.app.models.customer import Customer, CustomerContact
 from backend.app.models.finished_stock import StockItem, StockItemMovement
+from backend.app.models.label_device import LabelJob
 from backend.app.models.part_stock import ProductPartStockMovement
 from backend.app.models.product import Product, ProductPart
 from backend.app.models.project import Project
@@ -203,6 +204,13 @@ async def update(db: AsyncSession, issue: StockIssue, *, waybill: object = UNSET
             issue.waybill = new_waybill
             await db.flush()
             if changed:
+                # A claimed page may already be on paper. Keep cancelled operation
+                # keys so replaying the original request cannot print a stale label.
+                await db.execute(
+                    sa_update(LabelJob)
+                    .where(LabelJob.parcel_issue_id == issue.id, LabelJob.status == "queued")
+                    .values(status="cancelled", image_png=b"")
+                )
                 await db.execute(
                     sa_update(ParcelDocument)
                     .where(ParcelDocument.issue_id == issue.id, ParcelDocument.invalidated_at.is_(None))

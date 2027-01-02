@@ -1961,6 +1961,7 @@ async def _restore_backup(
                 from backend.app.services.git_backup import git_backup_service
                 from backend.app.services.label_sender import label_sender
                 from backend.app.services.notification_service import notification_service
+                from backend.app.services.np_tracking import tracking_runtime
                 from backend.app.services.print_scheduler import scheduler as print_scheduler
                 from backend.app.services.slice_dispatch import slice_dispatch
                 from backend.app.services.smart_plug_manager import smart_plug_manager
@@ -1975,6 +1976,8 @@ async def _restore_backup(
                 await db.rollback()
                 if not await drukarmy_sync_runtime.quiesce_for_restore():
                     raise HTTPException(409, "PrintArmy takes are still being read; retry restore in a minute")
+
+                await tracking_runtime.stop()
 
                 # Nobody from afar meets a farm whose doors are closing. It opens again with the restart that every
                 # refusal from here on asks for.

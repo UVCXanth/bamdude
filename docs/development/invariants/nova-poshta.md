@@ -61,3 +61,13 @@ Use a booking's place count only when its waybill matches the dispatch note afte
 The numbered carrier copies are already pictures. To avoid resampling the bars, take the requested pages from the saved original (place zero) and place each as a PDF form with translation alone. Repeat the same sticker for PrintArmy. Centre each label in its cell and never scale it. The carrier's 100 mm form comes on a page of about 101 × 101.5 mm, so a page may be up to a millimetre larger than the paper (`parcel_profiles.SLACK_MM`) and loses only its blank margin; a larger one is refused. Use the same isolated child and limits as for the markings, with a 24 MiB limit for the complete sheet. Keep all PDF parsing out of the web server.
 
 Guard: `test_np_markings.py`, `test_drukarmy_shipping_api.py`, `test_migration_m351.py`. Vault: `inv-parcel-sheet-keeps-the-original-size`.
+
+## The sender’s expense belongs to one confirmed dispatch and only its current waybill
+
+A tracking pass reads one active booking with its owner's key and permissions. It waits at least 30 minutes between automatic attempts in a running process, even on a failed read. Automatic checks cover the first 45 days. An operator may refresh a confirmed waybill manually. The read holds no database transaction. Under the note lock, check the operation, number and credential again before saving a matching reply. Retain the previous snapshot on failure.
+
+The application owns the tracking task. PrintArmy's hold and sync cadence are independent. Shutdown and restore cancel the read and await session cleanup before replacing data. No carrier write needs replay.
+
+The operator records whole-dispatch spending in kopecks. Null means unknown and zero is a known amount. Quotes and carrier prices are separate. Prometheus reads only matching confirmed bookings by note issue date, once per dispatch regardless of the number of boxes. It exposes no identifiers.
+
+When the number changes, retire the saved documents and cancel queued jobs of that note in the same transaction. Clear their PNGs and keep the operation keys. A claimed page might already be on paper. Do not cancel it or any other note's job. Older jobs without a note id cannot be attributed from their operation UUID.

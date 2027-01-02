@@ -1,5 +1,6 @@
 """Dispatch and carrier reconciliation using synthetic carrier replies only."""
 
+import asyncio
 from datetime import timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -12,7 +13,7 @@ from sqlalchemy import update
 from backend.app.core import encryption
 from backend.app.models.stock_issue import NpBooking, StockIssue
 from backend.app.models.user import User
-from backend.app.services import nova_poshta as np, np_booking, np_quote
+from backend.app.services import nova_poshta as np, np_booking, np_quote, np_tracking
 
 ROOT = "/api/v1/nova-poshta"
 pytestmark = pytest.mark.asyncio
@@ -465,3 +466,152 @@ async def test_matched_contact_with_different_phone(parcel):
     parcel.contact_phone = "380000000001"
     error(await create(parcel), "np_phone")
     assert "save" not in parcel.calls
+
+
+async def test_tracking_and_expense(parcel, monkeypatch):
+    p = parcel
+    assert (await create(p)).status_code == 200
+    assert (await change(p, "20 4500-0000.0001")).status_code == 200
+    url = p.url + "/tracking"
+    assert (await p.client.get(url)).json()["sender_kopecks"] is None
+    item = {"Number": p.doc["IntDocNumber"], "StatusCode": "5", "Status": "On the way", "DocumentCost": "124.05"}
+    sessions = []
+    original = np_tracking.refresh
+
+    async def observe(db, *args):
+        sessions.append(db)
+        return await original(db, *args)
+
+    async def carrier(secret, model, method, props):
+        assert not sessions[-1].in_transaction()
+        assert (model, method) == ("TrackingDocument", "getStatusDocuments")
+        assert props["Documents"][0]["Phone"] == p.doc["RecipientsPhone"]
+        return [item]
+
+    monkeypatch.setattr(np_tracking, "refresh", observe)
+    monkeypatch.setattr(np, "call", carrier)
+    from backend.app.models.settings import Settings
+    from backend.app.services import drukarmy_sync
+
+    p.db.add(Settings(key=drukarmy_sync.HELD, value="true"))
+    await p.db.commit()
+    assert await drukarmy_sync.held(p.db)
+    await p.db.commit()
+    sync = drukarmy_sync.SyncRuntime()
+    sync.admitting = True
+    await sync.tick()
+    assert not sessions
+    runtime = np_tracking.TrackingRuntime()
+    runtime.start()
+    try:
+        assert await runtime.tick() == p.issue.id
+        assert await runtime.tick() is None
+    finally:
+        await runtime.stop()
+    assert (await p.client.get(url)).json()["tracking"]["carrier_kopecks"] == 12405
+    item.update(StatusCode="9", DocumentCost="0", PayerType="Recipient")
+    result = (await p.client.post(url)).json()
+    assert result["tracking"]["carrier_kopecks"] == 0
+    booking = await p.db.get(NpBooking, p.issue.id, populate_existing=True)
+    booking.tracking = {**booking.tracking, "checked_at": "2020-01-01T00:00:00+00:00"}
+    await p.db.commit()
+    assert await np_tracking.refresh_due(p.db, {}) is None
+    result = (await p.client.get(url)).json()
+    assert result["payer"] == "Recipient" and result["sender_kopecks"] is None
+    item["Number"] = "20450000000002"
+    assert (await p.client.post(url)).status_code == 502
+    assert (await p.client.get(url)).json() == result
+    for amount, expected in [("0", 0), ("124.07", 12407), (None, None)]:
+        updated = await p.client.put(p.url + "/expense", json={**p.op, "paid_uah": amount})
+        assert updated.json()["sender_kopecks"] == expected
+        assert (await p.client.get(url)).json()["sender_kopecks"] == expected
+    assert (await p.client.put(p.url + "/expense", json={"operation": str(uuid4()), "paid_uah": 1})).status_code == 409
+
+
+async def test_an_active_printarmy_pass_does_not_track_a_due_waybill(parcel, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from backend.app.services import drukarmy_sync
+
+    assert (await create(parcel)).status_code == 200
+    carrier = AsyncMock()
+    monkeypatch.setattr(np, "call", carrier)
+    runtime = drukarmy_sync.SyncRuntime()
+    runtime.admitting = True
+    monkeypatch.setattr(runtime, "_open", lambda: True)
+    lines = AsyncMock(return_value=set())
+    monkeypatch.setattr(runtime, "_lines", lines)
+    monkeypatch.setattr(runtime, "_tell_unsent", AsyncMock())
+    await runtime.tick()
+    lines.assert_awaited_once()
+    carrier.assert_not_awaited()
+
+
+async def test_stop_tracking_during_read_and_throttle_failure(parcel, monkeypatch):
+    assert (await create(parcel)).status_code == 200
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def slow(*args):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    monkeypatch.setattr(np, "call", slow)
+    runtime = np_tracking.TrackingRuntime()
+    monkeypatch.setattr(runtime, "_run", runtime.tick)
+    runtime.start()
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+    finally:
+        await asyncio.wait_for(runtime.stop(), 3)
+    assert cancelled.is_set()
+    assert await runtime.tick() is None
+    assert not (await parcel.db.get(NpBooking, parcel.issue.id, populate_existing=True)).tracking
+
+    async def failed(*args):
+        raise np.Unavailable
+
+    monkeypatch.setattr(np, "call", failed)
+    await parcel.db.refresh(parcel.issue)
+    retries = {}
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as exc:
+        await np_tracking.refresh_due(parcel.db, retries)
+    assert exc.value.status_code == 502
+    assert await np_tracking.refresh_due(parcel.db, retries) is None
+
+
+async def test_correction_while_carrier_replies(parcel, monkeypatch):
+    assert (await create(parcel)).status_code == 200
+
+    async def correct(*args):
+        assert (await change(parcel, None)).status_code == 200
+        return [{"Number": parcel.doc["IntDocNumber"], "StatusCode": "9", "Status": "Received"}]
+
+    monkeypatch.setattr(np, "call", correct)
+    assert (await parcel.client.post(parcel.url + "/tracking")).status_code == 404
+    assert await parcel.db.get(NpBooking, parcel.issue.id, populate_existing=True) is None
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (True, None),
+        (None, None),
+        ("1.001", None),
+        ("-1", None),
+        ("NaN", None),
+        ("1e4", None),
+        ("99999999", None),
+        (0, 0),
+        ("42,10", 4210),
+        (125.23, 12523),
+    ],
+)
+async def test_document_cost(raw, expected):
+    from backend.app.services.np_tracking import carrier_price
+
+    assert carrier_price(raw) == expected

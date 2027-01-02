@@ -16,6 +16,7 @@ from backend.app.schemas.not_null import IgnoresNullForRequiredColumns, _table
 
 # PATCH/PUT bodies with a field that accepts null which do not update a row of their own, and why.
 NOT_A_ROW_UPDATE = {
+    "Expense": "null deliberately clears the nullable sender expense back to unknown",
     "AppSettingsUpdate": "key/value settings; the effective configuration is validated and a null is a 422",
     "GlobalVirtualPrinterUpdate": "the retired settings door; refuses every per-printer field",
     "ManyfoldConnectionUpdate": "stored as settings through the credential resolver",
