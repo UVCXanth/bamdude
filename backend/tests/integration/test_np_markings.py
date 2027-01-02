@@ -289,3 +289,127 @@ def test_original_barcode_survives_at_printer_resolution(paper):
                 assert [code.text for code in zxingcpp.read_barcodes(bitmap.to_pil())] == [WAYBILL]
             finally:
                 bitmap.close()
+
+
+@pytest.mark.asyncio
+async def test_windows_queues(committing_client, db_session, booking, monkeypatch):
+    import base64
+
+    from PIL import Image
+    from sqlalchemy import select
+
+    from backend.app.models.label_device import LabelDevice, LabelJob
+    from backend.app.models.settings import Settings
+    from backend.app.services.label_reclaim import PARCEL_UNCONFIRMED, reclaim_stale_jobs
+
+    row, url = booking
+    monkeypatch.setattr(labels, "fetch", lambda *_: batch([1, 2, 3]))
+    assert (await committing_client.post(url + "?operation=" + row.operation)).status_code == 200
+
+    db_session.add(Settings(key="device_labels_enabled", value="true"))
+    await db_session.commit()
+    base = "/api/v1/label-devices/poll"
+    desktop = uuid4().hex
+    ids = [f"win:{desktop}:{uuid4().hex[:24]}" for _ in range(2)]
+
+    def poll(slot, **extra):
+        return committing_client.post(
+            base,
+            json={
+                "driver": "windows-queue",
+                "transport": "windows",
+                "model": "printer",
+                "installation_id": ids[slot],
+                "sheet": "101",
+                "printable_width_mm": 100,
+                "printable_height_mm": 100,
+                "dpi": 203,
+                "protocol_version": 2,
+                "printer_reachable": True,
+                **extra,
+            },
+        )
+
+    assert (await poll(0)).status_code == 204
+    assert (await poll(1)).status_code == 204
+    for props, refused in (
+        ({"dpi": 600}, 422),
+        ({"printable_width_mm": 81}, 422),
+        ({"dpi": 300}, 409),
+        ({"printable_width_mm": 101}, 409),
+    ):
+        reply = await poll(0, **props)
+        assert reply.status_code == refused and int(reply.headers["retry-after"]) > 0
+    request = {"rule": {"kind": "nova_poshta", "copies": 2, "sheet": "101", "destination": ids[0]}, "waybill": WAYBILL}
+    request.update(operation=str(uuid4()), place=1)
+    send = url.removesuffix("/markings") + "/print"
+    assert (await committing_client.post(send, json=request)).status_code == 409
+    for device in await db_session.scalars(select(LabelDevice)):
+        device.enabled = True
+    await db_session.commit()
+    response = await committing_client.post(send, json=request)
+    assert response.status_code == 200, response.text
+    assert (await committing_client.post(send, json=request)).json() == response.json()
+    assert len((await db_session.scalars(select(LabelJob))).all()) == 1
+    assert (await poll(1)).status_code == 204
+    handout = (await poll(0)).json()
+    assert handout["copies"] == 2
+    with Image.open(io.BytesIO(base64.b64decode(handout["image_png"]))) as png:
+        assert png.size == (808, 808) == (handout["width_px"], handout["height_px"])
+    assert (await poll(0)).status_code == 204
+
+    job_id = handout["job_id"]
+
+    async def report(job, ok, slot=0):
+        return await committing_client.post(
+            f"/api/v1/label-devices/jobs/{job}/result", params={"installation_id": ids[slot]}, json={"ok": ok}
+        )
+
+    async def check(job, state, error=None):
+        record = await db_session.get(LabelJob, job, populate_existing=True)
+        assert (record.status, record.image_png, record.error) == (state, b"", error)
+        assert (await poll(0)).status_code == 204
+
+    assert (await report(job_id, True, 1)).status_code == 404
+    assert await reclaim_stale_jobs(db_session, older_than_seconds=-1, max_attempts=3) == 1
+    await check(job_id, "failed", PARCEL_UNCONFIRMED)
+    assert (await report(job_id, False)).status_code == 204
+    await check(job_id, "failed", PARCEL_UNCONFIRMED)
+    assert (await report(job_id, True)).status_code == 204
+    await check(job_id, "printed")
+    assert (await report(job_id, False)).status_code == 204
+    await check(job_id, "printed")
+    assert (await committing_client.post(send, json=request)).json()[0]["state"] == "submitted"
+    await check(job_id, "printed")
+    for ok in (True, False, None):
+        request["operation"] = str(uuid4())
+        result = await committing_client.post(send, json=request)
+        job = result.json()[0]["id"]
+        if ok is None:
+            assert (await committing_client.delete(f"/api/v1/label-jobs/{job}")).status_code == 204
+            assert (await report(job, True)).status_code == 204
+            assert (await committing_client.post(send, json=request)).json()[0]["state"] == "cancelled"
+            await check(job, "cancelled")
+        else:
+            assert (await poll(0)).json()["job_id"] == job
+            assert (await report(job, ok)).status_code == 204
+            assert (await report(job, not ok)).status_code == 204
+            await check(job, "printed" if ok else "failed", None if ok else "parcel_driver_failed")
+
+
+@pytest.mark.parametrize(
+    ("paper", "dpi", "size"), [("101", 203, (808, 808)), ("A4", 300, (2481, 3508)), ("A3", 300, (3508, 4961))]
+)
+def test_desktop_raster_keeps_codes_and_matches_portrait_driver(paper, dpi, size):
+    import zxingcpp
+    from PIL import Image
+
+    from backend.app.services.parcel_profiles import Rule, sheet
+
+    indices = [0] if paper == "101" else [0, 1]
+    images = sheet(Rule(kind="nova_poshta", sheet=paper, landscape=True), batch([1, 2, 3]), indices, 3, dpi=dpi)
+    assert len(images) == 1
+    with Image.open(io.BytesIO(images[0])) as image:
+        assert image.size == size
+        codes = {code.text for code in zxingcpp.read_barcodes(image)}
+        assert codes == {WAYBILL if i == 0 else WAYBILL + f"{i:04d}" for i in indices}
