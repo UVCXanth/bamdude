@@ -438,7 +438,7 @@ class TestTheAdministrators:
         )
         assert await farm.tells("remote_access_widened") == [
             "BamDude Cloud відкрив для роботи здалеку більше: налаштування, прошивка принтерів. Якщо ніхто з ваших "
-            "про це не просив, вимкніть доступ у Налаштування → Мережа → BamDude Cloud."
+            "про це не просив, вимкніть доступ у Налаштування → Мережа → Cloud Link."
         ]
         assert (await farm.row()).remote_actions == {
             **DEFAULTS,
