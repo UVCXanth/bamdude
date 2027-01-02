@@ -67,6 +67,7 @@ const AUDIT_POLL_MS = 15_000;
 const SLOT_LABELS: Record<string, string> = {
   ok: 'cloudLink.places.ok',
   no_package: 'cloudLink.places.noPackage',
+  not_begun: 'cloudLink.places.notBegun',
   farm_closed: 'cloudLink.places.farmClosed',
   farm_full: 'cloudLink.places.farmFull',
   no_slot: 'cloudLink.places.packageFull',

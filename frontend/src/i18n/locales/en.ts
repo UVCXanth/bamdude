@@ -17800,6 +17800,7 @@ export default {
       hold: 'A printer you untick keeps its place for 24 hours.',
       ok: 'Has a place',
       noPackage: 'No package',
+      notBegun: 'Waits until you open the farm',
       farmClosed: 'This farm is over the package',
       farmFull: 'This farm is already full',
       packageFull: 'The package is already full',

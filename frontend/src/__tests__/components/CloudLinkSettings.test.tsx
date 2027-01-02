@@ -402,6 +402,7 @@ describe('CloudLinkSettings', () => {
       const words = {
         ok: 'Has a place',
         no_package: 'No package',
+        not_begun: 'Waits until you open the farm',
         farm_closed: 'This farm is over the package',
         farm_full: 'This farm is already full',
         no_slot: 'The package is already full',
