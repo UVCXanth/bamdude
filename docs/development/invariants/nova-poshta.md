@@ -41,3 +41,13 @@ Compare the Nova Poshta number through `drukarmy_shipping.key` and store that ke
 The PDFs contain the recipient's name, phone number and address and are part of every database backup.
 
 Guard: `test_drukarmy_shipping_api.py`. Vault: `inv-parcel-documents-never-change`.
+
+## Nova Poshta markings are saved only as a complete, verified set
+
+The shipper who owns the confirmed booking requests the 100 × 100 mm PDF explicitly. Use the stored carrier reference and personal key on the server. The URL contains the key, so never log it, follow redirects or pass it to the browser or PDF child. A failed request can be tried later (503). An invalid set saves nothing (502).
+
+Preserve the original bytes at place zero. The disposable PDFium child checks page count, size, the printed place above its total and the digits of the label code before making a 300 dpi copy for each place. Refuse an unfamiliar layout or order; a single place has no order, so only its number is checked, whatever its two cells hold. The copies are gray: in colour, fifty pages ran into the child's own processor limit. The first page carries the waybill, the rest add a four-digit suffix starting at 0001. Linux limits memory, CPU time and file size. On Windows the child waits for the parent to attach the memory-limited Job before opening the file.
+
+Close the transaction before the request and rendering. Recheck the owner, operation, carrier reference, waybill and place count under the dispatch lock, including the SQLite write lock. Store the full set together in m349's parcel documents. A repeated request reads the current set locally. Retired pages cannot be read through the marking routes or the PrintArmy sticker routes.
+
+Guard: `test_np_markings.py`, `test_pdf_thumbnail.py`. Vault: `inv-np-markings-complete-verified-set`.
