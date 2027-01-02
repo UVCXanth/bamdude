@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { Cog, LayoutGrid } from 'lucide-react';
+import { Cog, LayoutGrid, Split } from 'lucide-react';
 
 import type { LinePrintGroups, PrintFileProblem, PrintGroup } from '../../../api/client';
 import { Button } from '../../Button';
@@ -17,6 +17,7 @@ export function GroupActions({ line, group }: { line: LinePrintGroups; group: Pr
 
   const problems = new Set(group.parts.flatMap((part) => part.files).map((file) => file.problem));
   const usable = problems.has(null);
+  const outdated = problems.has('split_outdated');
   const missing = group.state === 'no_plate';
   const problem = usable ? undefined : PROBLEMS.find((one) => problems.has(one));
   const why =
@@ -34,6 +35,7 @@ export function GroupActions({ line, group }: { line: LinePrintGroups; group: Pr
 
   return (
     <div className="flex flex-wrap items-center justify-end gap-2">
+      {outdated && <span className="text-xs">{t('prepare.why.split_outdated')}</span>}
       {why && <span className="text-xs">{why}</span>}
       {plates.map((plate) => (
         <Button
@@ -47,7 +49,12 @@ export function GroupActions({ line, group }: { line: LinePrintGroups; group: Pr
           {t('slice.action')}
         </Button>
       ))}
-      {assembles && (
+      {outdated && prepare.canSplit && line.mode === 'product' ? (
+        <Button size="sm" variant="secondary" onClick={() => prepare.assemble(line, group)}>
+          <Split className="mr-1 h-3.5 w-3.5" />
+          {t('fileManager.assemble.split.updatedAction')}
+        </Button>
+      ) : assembles && (
         <Button size="sm" variant="secondary" disabled={!usable} onClick={() => prepare.assemble(line, group)}>
           <LayoutGrid className="mr-1 h-3.5 w-3.5" />
           {t(missing ? 'fileManager.assemble.action' : 'prepare.more')}

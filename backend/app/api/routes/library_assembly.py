@@ -154,66 +154,95 @@ def _check_copies(parts) -> None:
         raise HTTPException(400, "Too many copies: an assembly takes at most 2000 in total")
 
 
-async def _inspect(file_id, request, db, user):
+_AUTO_STL_BYTES = 2 * 1024 * 1024  # about 42,000 binary STL triangles; larger models need an explicit click
+
+
+async def _inspect(file_id, request, db, user, *, automatic=False, verify_bytes=False):
     _, _, files = await _visible_files(db, request, user, [file_id])
     row = files[file_id]
     if assembly_job.suffix(row.filename) != "stl" or not row.file_hash or (row.file_size or 0) > MAX_SOURCE_BYTES:
         raise HTTPException(422, "Cannot inspect this STL")
+    if automatic and (row.file_size or 0) > _AUTO_STL_BYTES:
+        return None, None, None
     source = assembly_job.Source(_proof(row), await _on_disk(row), "stl", row.filename)
+    verify_bytes = verify_bytes or row.is_external
     await db.commit()
-    report = await assembly_job.inspect_stl(source)
+    report = await assembly_job.inspect_stl(source, verify_bytes=verify_bytes)
     actor, scope, files = await _visible_files(db, request, user, [file_id])
     if not source.proof.matches(files[file_id]):
         raise HTTPException(409, {"code": "source_changed"})
     return report, actor, scope
 
 
-@router.get("/files/{file_id}/stl-components", response_model=StlInspection)
+@router.get("/files/{file_id}/stl-components", response_model=StlInspection | None)
 async def inspect_components(
     file_id: int,
     request: Request,
+    automatic: bool = False,
     db: AsyncSession = Depends(get_db),
     user: User | None = Depends(require_permission(Permission.LIBRARY_UPLOAD)),
 ):
-    report, _, _ = await _inspect(file_id, request, db, user)
+    report, _, _ = await _inspect(file_id, request, db, user, automatic=automatic)
     return report
 
 
-@router.post("/files/{file_id}/stl-components/order", response_model=OrderSplitResult)
+@router.post("/files/{file_id}/stl-components/order", response_model=OrderSplitResult | None)
 async def split_order_part(
     file_id: int,
     body: OrderSplit,
     request: Request,
+    check_only: bool = False,
     db: AsyncSession = Depends(get_db),
     user: User | None = Depends(_ORDER_SPLIT_GATE),
     creds: RequestCredentials = Depends(request_credentials),
 ):
+    from backend.app.i18n.api_errors import json_error
     from backend.app.services import line_config, line_counts, order_stl, product_gate
     from backend.app.services.finished_stock import FinishedStockError
     from backend.app.services.order_print_groups import Reader
     from backend.app.services.part_stock import PartStockError
 
-    report, actor, scope = await _inspect(file_id, request, db, user)
-    if report.sha256 != body.sha256:
-        raise HTTPException(409, {"code": "source_changed"})
-    if len(body.names) != len(report.components) or not all(shell.closed for shell in report.components):
-        raise HTTPException(422, "Cannot inspect this STL")
-    await creds.check(_ORDER_SPLIT_GATE)
-    reader = Reader(
-        user_id=actor.id if actor else None,
-        sees=lambda row: file_name_visible(row, actor, scope),
-        sees_all=scope == "all",
-    )
     try:
-        parts = await order_stl.split_line(db, body, file_id, reader, actor)
-    except (
-        product_gate.ProductBusy,
-        line_counts.LineNotChangeable,
-        line_config.LineConfigError,
-        FinishedStockError,
-        PartStockError,
-    ):
-        raise order_stl.conflict() from None
+        if check_only:
+            actor, scope, _ = await _visible_files(db, request, user, [file_id])
+        else:
+            try:
+                report, actor, scope = await _inspect(file_id, request, db, user, verify_bytes=True)
+            except HTTPException as error:
+                if error.detail != {"code": "source_changed"}:
+                    raise
+                report = None
+            if report is None or report.sha256 != body.sha256:
+                raise order_stl.SplitRefused(
+                    "source_changed", "The source STL has changed. Reopen the split to inspect it again"
+                )
+            if len(body.names) != len(report.components) or not all(shell.closed for shell in report.components):
+                raise order_stl.SplitRefused("components_changed", "The new STL has a different number of solids")
+        await creds.check(_ORDER_SPLIT_GATE)
+        reader = Reader(
+            user_id=actor.id if actor else None,
+            sees=lambda row: file_name_visible(row, actor, scope),
+            sees_all=scope == "all",
+        )
+        parts = await order_stl.split_line(db, body, file_id, reader, actor, check_only=check_only)
+    except order_stl.SplitRefused as error:
+        await db.rollback()
+        return json_error(error.status_code, error.detail)
+    except product_gate.ProductBusy:
+        await db.rollback()
+        return json_error(409, {"error": "product_busy", "message": "The product is being changed. Try again shortly"})
+    except (line_counts.LineNotChangeable, FinishedStockError, PartStockError):
+        await db.rollback()
+        return json_error(
+            409, {"error": "stock_moved", "message": "The order line already has reserved stock or stock movements"}
+        )
+    except line_config.LineConfigError:
+        await db.rollback()
+        return json_error(
+            409, {"error": "line_changed", "message": "The order line has changed. Reopen the order and try again"}
+        )
+    if check_only:
+        return None
     return OrderSplitResult(
         part_ids=[part.id for part in parts],
         components=[

@@ -24,12 +24,13 @@ const MAX_NAME = 120;
 
 function rowsOf(part: PrintGroupPart, line: LinePrintGroups, kits: number): PartRow[] {
   return part.files.flatMap((file) => {
-    if (file.problem !== null || file.library_file_id === null) return [];
+    if ((file.problem !== null && file.problem !== 'split_outdated') || file.library_file_id === null) return [];
     const row: PartRow = {
       fileId: file.library_file_id,
       name: file.component?.name ?? file.name ?? part.name,
       ...(file.component ? { component: file.component } : {}),
       ...(file.split_names ? { splitNames: file.split_names } : {}),
+      ...(file.previous_split_sha256 ? { previousSplitSha256: file.previous_split_sha256 } : {}),
       quantity: Math.max(1, line.mode === 'parts' ? file.count : file.count * kits),
       fill: false,
       orientation: 'as_is',
@@ -57,6 +58,13 @@ export function orderForm(from: OrderAssembly): AssembleForm {
 
 export const rowKey = (row: PartRow) => `${row.partId}:${row.fileId}`;
 
+/** Blender-style alphabetic labels keep the slicer from folding component names as numbered copies. */
+export function defaultSplitName(filename: string, index: number): string {
+  const label = (index >= 26 ? String.fromCharCode(64 + Math.floor(index / 26)) : '') +
+    String.fromCharCode(65 + index % 26);
+  return `${filename.replace(/\.stl$/i, '').slice(0, 95)} · ${label}`;
+}
+
 /** The files of the group the form does not hold, as they would stand in it. */
 export function rowsToAdd({ line, group }: OrderAssembly, form: AssembleForm): PartRow[] {
   const held = new Set(form.parts.map(rowKey));
@@ -69,7 +77,8 @@ export function rowsToAdd({ line, group }: OrderAssembly, form: AssembleForm): P
 /** The file of a row is not here any more, by what the groups say now; a part that left the group says nothing. */
 export function isGone({ group }: OrderAssembly, row: PartRow): boolean {
   const part = group.parts.find(({ part_id }) => part_id === row.partId);
-  return part !== undefined && !part.files.some((file) => file.library_file_id === row.fileId && file.problem === null);
+  return part !== undefined && !part.files.some((file) => file.library_file_id === row.fileId &&
+    (file.problem === null || (file.problem === 'split_outdated' && file.previous_split_sha256 === row.previousSplitSha256)));
 }
 
 export function leftOut({ group }: OrderAssembly): LeftOut[] {

@@ -10,7 +10,7 @@ from backend.app.schemas.product import PartPrintParams
 
 #: ``loading`` · ``not_loaded`` (from DrukArmy) · ``hidden`` (the reader may not see it) · ``too_large`` (a STEP
 #: file over the limit) · ``no_step`` (this server converts none).
-FileProblem = Literal["loading", "not_loaded", "hidden", "too_large", "no_step"]
+FileProblem = Literal["loading", "not_loaded", "hidden", "too_large", "no_step", "split_outdated"]
 GroupState = Literal["no_plate", "assembled", "sliced"]
 
 
@@ -21,6 +21,7 @@ class PrintGroupFile(BaseModel):
     library_file_id: int | None = None
     component: AssemblyComponent | None = None
     split_names: dict[int, str] | None = None  # existing part names of an unsplit STL, by component index
+    previous_split_sha256: str | None = None
     #: None when the reader may not know it.
     name: str | None = None
     #: ``drukarmy_files.id``, of a file DrukArmy gave.

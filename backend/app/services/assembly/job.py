@@ -24,16 +24,18 @@ import re
 import shutil
 import uuid
 import zipfile
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
+from weakref import WeakValueDictionary
 
 from fastapi import HTTPException
 
 from backend.app.core.config import settings as app_settings
 from backend.app.core.permissions import Permission
-from backend.app.schemas.assembly import MAX_SOURCE_BYTES, AssemblyLayout, AssemblyPrinter
+from backend.app.schemas.assembly import MAX_SOURCE_BYTES, AssemblyLayout, AssemblyPrinter, StlInspection
 from backend.app.services.assembly import record as rec
 from backend.app.services.assembly.presets import PresetUnresolved, flatten
 from backend.app.services.assembly.runtime import AssemblyFailed, assembly_staging, run_assembly
@@ -292,10 +294,41 @@ def _copy_source(source: Source, destination: Path) -> None:
         raise SourceChanged(source.name)
 
 
-async def inspect_stl(source: Source):
-    """Use the same disposable child and the same snapshot proof as packing. Never publish a preview."""
-    from backend.app.schemas.assembly import StlInspection
+_STL_INSPECTION_CACHE_SIZE = 32
+_stl_inspections: OrderedDict[str, StlInspection] = OrderedDict()
+_stl_inspection_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
+
+async def inspect_stl(source: Source, *, verify_bytes: bool = False) -> StlInspection:
+    """Reuse the disposable child's report by exact content, including concurrent requests for one hash."""
+    digest = source.proof.sha256
+    assert digest is not None
+    async with _stl_inspection_locks.setdefault(digest, asyncio.Lock()):
+        if (report := _stl_inspections.get(digest)) is not None:
+            if verify_bytes:
+                try:
+
+                    def matches():
+                        if source.path.stat().st_size > MAX_SOURCE_BYTES:
+                            return False
+                        with source.path.open("rb") as stream:
+                            return hashlib.file_digest(stream, "sha256").hexdigest() == digest
+
+                    if not await disk(matches):
+                        raise HTTPException(409, {"code": "source_changed"})
+                except OSError:
+                    raise HTTPException(409, {"code": "source_changed"}) from None
+            if digest in _stl_inspections:
+                _stl_inspections.move_to_end(digest)
+            return report
+        report = await _inspect_stl(source, digest)
+        _stl_inspections[digest] = report
+        if len(_stl_inspections) > _STL_INSPECTION_CACHE_SIZE:
+            _stl_inspections.popitem(last=False)
+        return report
+
+
+async def _inspect_stl(source: Source, digest: str) -> StlInspection:
     staging = assembly_staging()
     if staging is None:
         raise HTTPException(503, "Assembly service unavailable")
@@ -309,7 +342,7 @@ async def inspect_stl(source: Source):
     try:
         await disk(stage)
         result = await run_assembly(root, job_id=0, timeout_s=60)
-        return StlInspection(sha256=source.proof.sha256, components=result["components"])
+        return StlInspection(sha256=digest, components=result["components"], separate=result.get("separate", False))
     except SourceChanged:
         raise HTTPException(409, {"code": "source_changed"}) from None
     except AssemblyFailed as error:

@@ -431,9 +431,13 @@ def run(root: Path, deadline_ns: int | None = None) -> dict:
             job = json.loads(raw)
             if job["mode"] == "inspect_stl":
                 shells = _components(_inside(root, "src/0.stl"))
+                boxes = [shell.bounds for shell in shells]
                 return {
                     "outcome": "ok",
                     "why": "",
+                    "separate": all(
+                        ((a[1] <= b[0]) | (b[1] <= a[0])).any() for i, a in enumerate(boxes) for b in boxes[i + 1 :]
+                    ),
                     "components": [
                         {
                             "index": i,

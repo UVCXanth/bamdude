@@ -94,6 +94,7 @@ export const ROTATION_STEPS: AssemblyRotationStep[] = [-1, 0, 180, 90, 45, 15, 5
 export interface PartRow {
   component?: StlComponent;
   splitNames?: Record<number, string>;
+  previousSplitSha256?: string;
   /** Absent on a re-layout: the parts are the stored ones, in their stored order. */
   fileId?: number;
   name: string;

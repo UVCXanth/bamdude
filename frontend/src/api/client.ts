@@ -213,7 +213,7 @@ export class ApiError extends Error {
    * never by the translated sentence. `customer` — the namesake a `name_taken` warning
    * means (WS-13 E11 A01).
    */
-  refs?: { group?: number | string; option?: number | string; customer?: number };
+  refs?: { group?: number | string; option?: number | string; customer?: number; component?: number };
   /**
    * The jobs a refusal is about, each with its own reason code (swap declaration refresh: `job_not_refreshable`,
    * `jobs_changed`). A dialog marks those rows; the sentence stays prose.
@@ -1038,11 +1038,13 @@ function refusalRefs(detail: unknown): ApiError['refs'] {
   const group = ref(d.group);
   const option = ref(d.option);
   const customer = typeof d.customer === 'number' && Number.isInteger(d.customer) ? d.customer : undefined;
-  if (group === undefined && option === undefined && customer === undefined) return undefined;
+  const component = typeof d.component === 'number' && Number.isInteger(d.component) ? d.component : undefined;
+  if (group === undefined && option === undefined && customer === undefined && component === undefined) return undefined;
   return {
     ...(group !== undefined ? { group } : {}),
     ...(option !== undefined ? { option } : {}),
     ...(customer !== undefined ? { customer } : {}),
+    ...(component !== undefined ? { component } : {}),
   };
 }
 
@@ -4129,7 +4131,7 @@ export interface PartPrintParamsIn
 }
 
 /** Why a model of a part cannot be assembled now. */
-export type PrintFileProblem = 'loading' | 'not_loaded' | 'hidden' | 'too_large' | 'no_step';
+export type PrintFileProblem = 'loading' | 'not_loaded' | 'hidden' | 'too_large' | 'no_step' | 'split_outdated';
 /** The worst of the parts: no plate makes one of them, a project does and is not sliced, a sliced file does. */
 export type PrintGroupState = 'no_plate' | 'assembled' | 'sliced';
 
@@ -4137,6 +4139,7 @@ export type PrintGroupState = 'no_plate' | 'assembled' | 'sliced';
 export interface PrintGroupFile {
   component?: StlComponent | null;
   split_names?: Record<number, string> | null;
+  previous_split_sha256?: string | null;
   library_file_id: number | null;
   name: string | null;
   /** `DrukArmyOrderFile.id`, of a file DrukArmy gave. */
@@ -8578,6 +8581,7 @@ export interface StlComponent {
 
 interface StlInspection {
   sha256: string;
+  separate: boolean;
   components: {
     index: number;
     size: [number, number, number];
@@ -8585,6 +8589,16 @@ interface StlInspection {
     closed: boolean;
     preview: string;
   }[];
+}
+
+export interface OrderStlSplit {
+  project_id: number;
+  line_id: number;
+  product_id: number;
+  part_id: number;
+  sha256: string;
+  previous_sha256?: string;
+  names: (string | null)[];
 }
 
 export interface AssemblyPart {
@@ -20019,14 +20033,13 @@ export const api = {
   // "Assemble project" — dense layout of STL / OBJ models into project 3MFs, no slicer involved.
   inspectStl: (fileId: number, signal: AbortSignal) =>
     request<StlInspection>(`/library/files/${fileId}/stl-components`, { signal }),
-  splitOrderStl: (fileId: number, body: {
-    project_id: number;
-    line_id: number;
-    product_id: number;
-    part_id: number;
-    sha256: string;
-    names: (string | null)[];
-  }) => request<{ part_ids: number[]; components: StlComponent[] }>(`/library/files/${fileId}/stl-components/order`, {
+  inspectStlOffer: (fileId: number, signal: AbortSignal) =>
+    request<StlInspection | null>(`/library/files/${fileId}/stl-components?automatic=true`, { signal }),
+  checkOrderStlNames: (fileId: number, body: OrderStlSplit, signal: AbortSignal) =>
+    request<null>(`/library/files/${fileId}/stl-components/order?check_only=true`, {
+      method: 'POST', body: JSON.stringify(body), signal,
+    }),
+  splitOrderStl: (fileId: number, body: OrderStlSplit) => request<{ part_ids: number[]; components: StlComponent[] }>(`/library/files/${fileId}/stl-components/order`, {
     method: 'POST', body: JSON.stringify(body),
   }),
   assembleProject: (body: AssemblyRequest) =>

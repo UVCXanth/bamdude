@@ -425,7 +425,9 @@ class ProductPartResponse(BaseModel):
         """``ProductPart.aliases`` is NULL for a purchased part — the column is
         printed-only. Reaching the field with ``None`` would fail validation on
         a row that is perfectly valid, so the wire type stays a list either way."""
-        return list(v or [])
+        from backend.app.services.assembly.components import reserved_component_name
+
+        return [name for name in v or () if not reserved_component_name(name)]
 
     @field_validator("print_params", mode="before")
     @classmethod

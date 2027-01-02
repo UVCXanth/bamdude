@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+from pathlib import Path
 
 import pytest
 
@@ -102,49 +104,79 @@ async def test_an_ordinary_product_with_models_outside_its_folder(bench: Bench, 
     assert await shop.parts() == ["body", "lid"]
 
 
-async def test_split_an_imported_stl_into_a_kit_and_separate_plates(bench: Bench):  # noqa: F811
+async def test_split_an_imported_stl_into_a_kit_and_separate_plates(bench: Bench, monkeypatch):  # noqa: F811
     import trimesh
     from platenest.bambu3mf import read_project
 
+    from backend.app.api.routes import library_assembly
+    from backend.app.services.assembly import job
+
     shop = bench.shop
     maker = await shop.person("maker")
-    file = await bench.mesh("assembly.stl", join=False)
+    defaults = json.loads(
+        (Path(__file__).resolve().parents[3] / "frontend/src/__tests__/fixtures/stlSplitNames.json").read_text("utf-8")
+    )
+    file = await bench.mesh(defaults["filename"], join=False)
     body = trimesh.creation.box((40, 26, 10)).apply_translation((0, 0, 5))
     lid = trimesh.creation.box((24, 15, 5)).apply_translation((48, 0, 2.5))
     raw = (body + lid).export(file_type="stl")
     (bench.root / file.file_path).write_bytes(raw)
     file.file_size, file.file_hash = len(raw), hashlib.sha256(raw).hexdigest()
-    source = await shop.theirs("assembly.stl", shop.body, FINE)
+    source = await shop.theirs(defaults["filename"], shop.body, FINE)
     await shop.copy(source, maker, file)
     take = await shop.taken(maker, [(source, 1)])
     (before,) = await groups_of(bench, shop.order.id)
     assert [(p["name"], p["per"]) for p in before["parts"]] == [("body", 1)]
 
     path = f"{API}/library/files/{file.id}/stl-components"
+    runs = []
+    assembly = job.run_assembly
+
+    async def count_inspections(*args, **kwargs):
+        if kwargs.get("job_id") == 0:
+            runs.append(1)
+        return await assembly(*args, **kwargs)
+
+    monkeypatch.setattr(job, "run_assembly", count_inspections)
+    monkeypatch.setattr(library_assembly, "_AUTO_STL_BYTES", 1)
+    skipped = await bench.client.get(f"{path}?automatic=true")
+    assert skipped.status_code == 200 and skipped.json() is None
+    assert not runs
     preview = await bench.client.get(path)
     assert preview.status_code == 200, preview.text
+    assert preview.json()["separate"]
     assert [p["size"] for p in preview.json()["components"]] == [[40, 26, 10], [24, 15, 5]]
-    confirmed = await bench.client.post(
-        f"{path}/order",
-        json={
-            "sha256": preview.json()["sha256"],
-            "project_id": shop.order.id,
-            "line_id": shop.line.id,
-            "product_id": shop.product.id,
-            "part_id": shop.body.id,
-            "names": ["Case", "Short cover"],
-        },
-    )
+    assert (await bench.client.get(path)).json() == preview.json()
+    assert len(runs) == 1
+    request = {
+        "sha256": preview.json()["sha256"],
+        "project_id": shop.order.id,
+        "line_id": shop.line.id,
+        "product_id": shop.product.id,
+        "part_id": shop.body.id,
+        "names": defaults["names"],
+    }
+    check = await bench.client.post(f"{path}/order?check_only=true", json=request)
+    assert check.status_code == 200 and check.json() is None
+    (still_before,) = await groups_of(bench, shop.order.id)
+    assert still_before == before
+    for names, code in [
+        (["Case 1", "Case 2"], "name_folds"),
+        (["/invalid", "Cap"], "name_invalid"),
+        (["lid", "Cap"], "name_taken"),
+    ]:
+        refused = await bench.client.post(f"{path}/order?check_only=true", json={**request, "names": names})
+        assert refused.status_code == 409, refused.text
+        detail = refused.json()["detail"]
+        assert (detail["error"], detail["component"]) == (code, 0)
+    confirmed = await bench.client.post(f"{path}/order", json=request)
     assert confirmed.status_code == 200, confirmed.text
     (group,) = await groups_of(bench, shop.order.id)
-    assert [(p["name"], p["per"], p["left"]) for p in group["parts"]] == [
-        ("Case", 1, 10),
-        ("Short cover", 1, 10),
-    ]
+    assert [(p["name"], p["per"], p["left"]) for p in group["parts"]] == [(name, 1, 10) for name in defaults["names"]]
     project = await assembled(bench, group, 1)
     data = (bench.root / project.file_path).read_bytes()
     packed = read_project(data)
-    assert [obj.name for obj in packed.objects] == ["Case", "Short cover"]
+    assert [obj.name for obj in packed.objects] == defaults["names"]
     assert sorted(instance.plate for instance in packed.instances) == [0, 1]
     relaid = await bench.relayout(project.id, 2)
     (file_again,) = await bench.made(relaid)
@@ -152,3 +184,66 @@ async def test_split_an_imported_stl_into_a_kit_and_separate_plates(bench: Bench
     assert sorted(instance.plate for instance in updated.instances) == [0, 1]
     assert take.asked == take.reserved == 10
     assert (bench.root / file.file_path).read_bytes() == raw
+
+    part_ids = confirmed.json()["part_ids"]
+    part_path = f"{API}/products/{shop.product.id}/parts/{part_ids[1]}"
+    for aliases in ({"aliases": []}, {"aliases": [], "aliases_seen": ["part 2 · b"]}):
+        changed = await bench.client.patch(part_path, json=aliases)
+        assert changed.status_code == 200, changed.text
+        assert all(not key.startswith("bd-shell-") for key in changed.json()["aliases"])
+    alias = f"bd-shell-{file.file_hash}-1.stl"
+    removed = await bench.client.delete(f"{part_path}/aliases", params={"name_key": alias})
+    assert removed.status_code == 422
+    renamed = await bench.client.patch(part_path, json={"name": alias})
+    assert renamed.status_code == 422
+    changed = await bench.client.patch(part_path, json={"print_params": {"wall_loops": 7}})
+    assert changed.status_code == 200, changed.text
+    source.params = {**FINE, "wall_loops": 5}
+    await shop.db.commit()
+    order, line = await shop.order_of(shop.product, 3)
+    await shop.taken(maker, [(source, 1)], line)
+    repeated = await bench.client.post(
+        f"{path}/order",
+        json={
+            **request,
+            "project_id": order.id,
+            "line_id": line.id,
+            "names": [None, None],
+        },
+    )
+    assert repeated.status_code == 200, repeated.text
+    assert repeated.json()["part_ids"] == part_ids
+    assert {g["params"]["wall_loops"] for g in await groups_of(bench, order.id)} == {5, 7}
+
+    # A new byte stream first shows as outdated on both orders, even though the former model still has plates.
+    new_raw = (body + lid.copy().apply_translation((4, 0, 0))).export(file_type="stl")
+    (bench.root / file.file_path).write_bytes(new_raw)
+    file.file_hash = hashlib.sha256(new_raw).hexdigest()
+    await shop.db.commit()
+    for project_id in (shop.order.id, order.id):
+        old_parts = [part for g in await groups_of(bench, project_id) for part in g["parts"]]
+        assert {p["part_id"] for p in old_parts} == set(part_ids)
+        for part in old_parts:
+            (model,) = part["files"]
+            assert model["problem"] == "split_outdated" and model["library_file_id"] == file.id
+            assert list(model["split_names"].values()) == defaults["names"]
+            assert model["component"] is None
+    rebound = await bench.client.post(
+        f"{path}/order",
+        json={
+            **request,
+            "sha256": file.file_hash,
+            "previous_sha256": request["sha256"],
+            "part_id": part_ids[0],
+        },
+    )
+    assert rebound.status_code == 200, rebound.text
+    assert rebound.json()["part_ids"] == part_ids
+    assert all(
+        p["per"] == 1 and p["files"][0]["component"]["sha256"] == file.file_hash
+        for g in await groups_of(bench, shop.order.id)
+        for p in g["parts"]
+    )
+    assert all(
+        p["files"][0]["problem"] == "split_outdated" for g in await groups_of(bench, order.id) for p in g["parts"]
+    )

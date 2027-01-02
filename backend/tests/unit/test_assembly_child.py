@@ -428,6 +428,12 @@ def test_inspect_then_pack_stl_components(tmp_path):
     result = run(tmp_path)
     assert [s["size"] for s in result["components"]] == [[50, 40, 20], [50, 40, 8]]
     assert all(s["closed"] and s["preview"] for s in result["components"])
+    assert result["separate"]
+    (tmp_path / "src/0.stl").write_bytes((one + two.copy().apply_translation([0, -35, -50])).export(file_type="stl"))
+    overlap = run(tmp_path)
+    assert all(s["closed"] for s in overlap["components"])
+    assert not overlap["separate"]
+    (tmp_path / "src/0.stl").write_bytes(raw)
     for i, spec in enumerate(data["parts"]):
         spec["component_index"] = i
         data["sources"][i]["member"] = "src/0.stl"

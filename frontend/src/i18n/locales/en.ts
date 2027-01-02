@@ -4970,6 +4970,7 @@ export default {
       hiddenWith: 'the file is with {{name}}',
       too_large: 'a STEP file larger than 64 MB',
       no_step: 'STEP support is not installed on this server',
+      split_outdated: 'These parts were split from an earlier version of this STL.',
       no_copies: 'the order counts {{part}} otherwise than PrintArmy, and its other file got all the copies',
     },
     newer: 'PrintArmy has a newer version of {{names}}. The project takes the one in your library.',
@@ -10003,6 +10004,7 @@ export default {
     assemble: {
       split: {
         action: 'Split STL',
+        updatedAction: 'Split the new STL version',
         inspect: 'Split STL · {{name}}',
         offer_one: 'Split STL into {{count}} part',
         offer_other: 'Split STL into {{count}} parts',
@@ -10019,7 +10021,6 @@ export default {
         invalid: 'Use a different name for each part. Names cannot be empty or contain a slash or backslash.',
         confirm: 'Change only this line of {{order}} to use {{per}} of each part per kit. The product will list these parts outside its standard kit. This change is saved even if I close the assembly dialog.',
         library: 'Each part will have its own copies and orientation in this layout. The original STL stays intact.',
-        conflict: 'Check that the file and kit are unchanged, the names are free and no jobs or stock movements have started. Reopen the order to refresh it.',
         failed: 'Could not confirm the change. Reopen the order and check the kit before trying again.',
       },
       editAndRetry: 'Edit and try again',

@@ -159,6 +159,7 @@ from backend.app.services import (
     product_variants,
     stock_views,
 )
+from backend.app.services.assembly.components import reserved_component_name
 from backend.app.services.entity_codes import code_for, id_from_query
 from backend.app.services.filament_cost import default_rate_per_kg
 from backend.app.services.line_composition import composition, counted, default_options, standard_composition
@@ -1641,12 +1642,19 @@ def _apply_aliases(parts, part: ProductPart, desired: list[str]) -> None:
 
 def _edited_aliases(part: ProductPart, wanted: list[str], seen: list[str] | None) -> list[str]:
     """What the part's names become when the list a person edited is no longer the one it has."""
-    if seen is None:
-        return wanted
+    for name in wanted:
+        _check_part_name(name)
     now = part.aliases or []
-    return [name for name in now if name in wanted or name not in seen] + [
+    if seen is None:
+        return [*wanted, *(name for name in now if reserved_component_name(name))]
+    return [name for name in now if reserved_component_name(name) or name in wanted or name not in seen] + [
         name for name in wanted if name not in seen and name not in now
     ]
+
+
+def _check_part_name(name: str) -> None:
+    if reserved_component_name(name):
+        raise HTTPException(422, "This name is reserved for STL components")
 
 
 def _print_the_same(product: Product, part: ProductPart, part_ids: list[int]) -> None:
@@ -1688,6 +1696,7 @@ async def create_part(
         raise HTTPException(status_code=400, detail="Purchased parts have no aliases")
     if (data.print_params is not None or data.same_params_for) and data.kind != "printed":
         raise HTTPException(status_code=422, detail=_PARAMS_PRINTED_ONLY)
+    _check_part_name(data.name)
     key = _part_key(data.kind, data.name)
     part = ProductPart(
         product_id=product.id,
@@ -1717,6 +1726,8 @@ async def create_part(
     if any(key == p.name_key or key in (p.aliases or []) for p in product.parts):
         raise HTTPException(status_code=409, detail="A part with this name already exists")
     if data.aliases is not None:
+        for name in data.aliases:
+            _check_part_name(name)
         _apply_aliases([*product.parts, part], part, data.aliases)
     db.add(part)
     await db.flush()
@@ -1778,6 +1789,8 @@ async def update_part(
     # A PRINTED part's key is the object name inside the file and must survive
     # every rename: refreshing it would orphan the archive rows that match on it.
     new_key = None
+    if data.name is not None:
+        _check_part_name(data.name)
     if "name" in data.model_fields_set and part.kind == "purchased":
         new_key = _part_key("purchased", data.name)
         if new_key != part.name_key and any(
@@ -2081,6 +2094,7 @@ async def add_part_alias(
         # alias maps a 3MF object name onto a part, and nothing on a plate is
         # ever a purchased screw.
         raise HTTPException(status_code=400, detail="Purchased parts have no aliases")
+    _check_part_name(data.name_key)
     _apply_alias_change(lambda: add_alias(product.parts, part, data.name_key.strip().lower()))
     await db.flush()
     await db.refresh(part)
@@ -2098,6 +2112,7 @@ async def remove_part_alias(
     _: User | None = RequirePermission(Permission.PRODUCTS_UPDATE),
 ):
     """Query param dodges URL-encoding traps in part keys (same trick the old parts ledger used)."""
+    _check_part_name(name_key)
     part = await _part(db, await _behind_the_gate(db, product_id), part_id)
     _apply_alias_change(lambda: remove_alias(part, name_key))
     await db.flush()

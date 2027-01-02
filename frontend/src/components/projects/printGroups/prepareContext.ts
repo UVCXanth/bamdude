@@ -11,6 +11,7 @@ export interface FileToSlice {
 
 export interface Prepare {
   canAssemble: boolean;
+  canSplit: boolean;
   canSlice: boolean;
   assemble: (line: LinePrintGroups, group: PrintGroup) => void;
   slice: (file: FileToSlice) => void;

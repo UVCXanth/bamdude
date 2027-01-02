@@ -236,7 +236,7 @@ describe('AssembleProjectModal', () => {
     expect(await screen.findByText('30 × 20 × 2 mm')).toBeInTheDocument();
     const apply = screen.getByRole('button', { name: 'Use separate parts' });
     const name = screen.getByRole('textbox', { name: 'Name of part 2' });
-    fireEvent.change(name, { target: { value: 'jar · 1' } });
+    fireEvent.change(name, { target: { value: 'jar · A' } });
     expect(apply).toBeDisabled();
     fireEvent.change(name, { target: { value: 'Cap' } });
     fireEvent.click(apply);
@@ -248,7 +248,7 @@ describe('AssembleProjectModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Assemble' }));
     await screen.findByTestId('assemble-summary');
     expect(posted[0].body.parts).toEqual([
-      { file_id: 4, quantity: 2, orientation: 'as_is', fill: false, component: { sha256, index: 0, name: 'jar · 1' } },
+      { file_id: 4, quantity: 2, orientation: 'as_is', fill: false, component: { sha256, index: 0, name: 'jar · A' } },
       { file_id: 4, quantity: 3, orientation: 'x180', fill: false, component: { sha256, index: 1, name: 'Cap' } },
       { file_id: 9, quantity: 1, orientation: 'as_is', fill: false },
     ]);

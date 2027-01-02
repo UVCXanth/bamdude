@@ -13,6 +13,7 @@ import type { OrderAssembly } from '../../../components/library/orderAssembly';
 import { BED_PLATE_MEMORY_KEY } from '../../../components/slicing-setup/bedPlates';
 import { SliceJobTrackerProvider } from '../../../contexts/SliceJobTrackerContext';
 import { groupFile, groupPart, lineGroups, params, printGroup, REAL } from '../../fixtures/printGroups';
+import splitDefaults from '../../fixtures/stlSplitNames.json';
 import { server } from '../../mocks/server';
 import { render } from '../../utils';
 
@@ -150,35 +151,44 @@ describe('the window of an order’s group', () => {
         HttpResponse.json({ sha256, components: [{ index: 0, closed: true }] }),
       ),
       http.get('/api/v1/library/files/20/stl-components', () =>
-        HttpResponse.json({ sha256, components: [0, 1].map((index) => ({
+        HttpResponse.json({ sha256, separate: true, components: [0, 1].map((index) => ({
           index, size: [10, 10, 10], faces: 12, closed: true, preview: 'iVBORw0KGgo=',
         })) }),
       ),
       http.post('/api/v1/library/files/20/stl-components/order', async ({ request }) => {
+        if (new URL(request.url).searchParams.get('check_only')) return HttpResponse.json(null);
         split(await request.json());
         return HttpResponse.json({
           part_ids: [8, 9], components: [
-            { sha256, index: 0, name: 'lid · 1' },
+            { sha256, index: 0, name: splitDefaults.names[0] },
             { sha256, index: 1, name: 'Short cover' },
           ],
         });
       }),
     );
-    const order = { ...from(), projectId: 24 };
+    const order = { ...from([
+      PARTS[0],
+      { ...PARTS[1], files: [groupFile(20, { name: splitDefaults.filename, count: 2 })] },
+      PARTS[2],
+    ]), projectId: 24 };
     open(order);
     await formOpen();
     fireEvent.change(kits(), { target: { value: '3' } });
     expect(await screen.findByText('Split STL into 2 parts')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Split STL · lid.stl' }));
+    expect(screen.queryByRole('button', { name: 'Split STL · body.stl' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: `Split STL · ${splitDefaults.filename}` }));
     const apply = await screen.findByRole('button', { name: 'Update this kit' });
     expect(apply).toBeDisabled();
     expect(split).not.toHaveBeenCalled();
+    expect(screen.getByRole('textbox', { name: 'Name of part 1' })).toHaveValue(splitDefaults.names[0]);
+    expect(screen.getByRole('textbox', { name: 'Name of part 2' })).toHaveValue(splitDefaults.names[1]);
     fireEvent.change(screen.getByRole('textbox', { name: 'Name of part 2' }), { target: { value: 'Short cover' } });
     fireEvent.click(screen.getByRole('checkbox', { name: /Change only this line/ }));
+    await waitFor(() => expect(apply).toBeEnabled());
     fireEvent.click(apply);
     await screen.findByTestId('assemble-part-2');
     expect(split).toHaveBeenCalledWith({
-      project_id: 24, line_id: order.line.line_id, product_id: 7, part_id: 2, sha256, names: ['lid · 1', 'Short cover'],
+      project_id: 24, line_id: order.line.line_id, product_id: 7, part_id: 2, sha256, names: [splitDefaults.names[0], 'Short cover'],
     });
     expect(copies()).toEqual([3, 6, 6]);
     expect(posted).toHaveLength(0);
@@ -186,7 +196,7 @@ describe('the window of an order’s group', () => {
     await assembles();
     expect(posted[0].parts).toMatchObject([
       { file_id: 10, part_id: 1, quantity: 4 },
-      { file_id: 20, part_id: 8, quantity: 8, component: { sha256, index: 0, name: 'lid · 1' } },
+      { file_id: 20, part_id: 8, quantity: 8, component: { sha256, index: 0, name: splitDefaults.names[0] } },
       { file_id: 20, part_id: 9, quantity: 8, component: { sha256, index: 1, name: 'Short cover' } },
     ]);
   });
@@ -201,6 +211,7 @@ describe('the window of an order’s group', () => {
         })) }),
       ),
       http.post('/api/v1/library/files/20/stl-components/order', async ({ request }) => {
+        if (new URL(request.url).searchParams.get('check_only')) return HttpResponse.json(null);
         bodies.push(await request.json());
         return HttpResponse.json({
           part_ids: [8, 9], components: [
@@ -215,15 +226,77 @@ describe('the window of an order’s group', () => {
     })] });
     open({ ...from([old]), projectId: 24 });
     await formOpen();
-    fireEvent.click(screen.getByRole('button', { name: 'Split STL · lid.stl' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Split STL · lid.stl' }));
     const name = await screen.findByRole('textbox', { name: 'Name of part 2' });
     expect(name).toHaveValue('Short cover');
     expect(name).toHaveAttribute('readonly');
     fireEvent.click(screen.getByRole('checkbox', { name: /Change only this line/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Update this kit' }));
+    const apply = screen.getByRole('button', { name: 'Update this kit' });
+    await waitFor(() => expect(apply).toBeEnabled());
+    fireEvent.click(apply);
     await screen.findByTestId('assemble-part-1');
     expect(bodies).toEqual([expect.objectContaining({ names: [null, null] })]);
     expect(part(1)).toHaveTextContent('Short cover');
+  });
+
+  it('shows a rejected name at its field before saving an updated STL', async () => {
+    const before = 'a'.repeat(64);
+    const after = 'b'.repeat(64);
+    const checked = vi.fn();
+    server.use(
+      http.get('/api/v1/library/files/20/stl-components', () =>
+        HttpResponse.json({ sha256: after, separate: true, components: [0, 1].map((index) => ({
+          index, size: [10, 10, 10], faces: 12, closed: true, preview: 'iVBORw0KGgo=',
+        })) }),
+      ),
+      http.post('/api/v1/library/files/20/stl-components/order', async ({ request }) => {
+        const body = await request.json();
+        checked(new URL(request.url).searchParams.get('check_only'), body);
+        if ((body as { names: string[] }).names[1] !== 'Case 2') return HttpResponse.json(null);
+        return HttpResponse.json({ detail: {
+          error: 'name_folds', component: 1, message: 'The slicer treats this name as a copy of another part',
+        } }, { status: 409 });
+      }),
+    );
+    const old = groupPart(2, 'Case', { files: [groupFile(20, {
+      name: 'lid.stl', problem: 'split_outdated', previous_split_sha256: before, split_names: { 0: 'Case', 1: 'Cap' },
+    })] });
+    open({ ...from([old]), projectId: 24 });
+    expect(await screen.findByText('These parts were split from an earlier version of this STL.', { selector: 'td span' })).toBeVisible();
+    expect(start()).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Split STL · lid.stl' }));
+    const name = await screen.findByRole('textbox', { name: 'Name of part 2' });
+    expect(name).toHaveValue('Cap');
+    expect(name).not.toHaveAttribute('readonly');
+    fireEvent.change(name, { target: { value: 'Case 2' } });
+    expect(await screen.findByRole('alert', { name: '' })).toHaveTextContent(/slicer treats this name/);
+    expect(name).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('button', { name: 'Update this kit' })).toBeDisabled();
+    expect(checked).toHaveBeenLastCalledWith('true', expect.objectContaining({
+      names: ['Case', 'Case 2'], sha256: after, previous_sha256: before,
+    }));
+  });
+
+  it('stops automatic inspection when assembly starts', async () => {
+    const first = vi.fn();
+    const second = vi.fn();
+    let finish = () => {};
+    server.use(
+      http.get('/api/v1/library/files/10/stl-components', async () => {
+        first();
+        await new Promise<void>((resolve) => { finish = resolve; });
+        return HttpResponse.json(null);
+      }),
+      http.get('/api/v1/library/files/20/stl-components', () => {
+        second();
+        return HttpResponse.json(null);
+      }),
+    );
+    open({ ...from(), projectId: 24 });
+    await waitFor(() => expect(first).toHaveBeenCalledTimes(1));
+    await assembles();
+    finish();
+    expect(second).not.toHaveBeenCalled();
   });
 
   it('opens filled: title, kits, rows, parameters', async () => {

@@ -60,6 +60,7 @@ FORWARDED_CALL_ARG_INDEX = {
     # ``MixRefusal(code, sentence, **facts)`` (services/mix_edits, G01·Н): built by helpers and raised
     # later; the slice job's sentence, and at the slice door ``{"error": code, "message": sentence, **facts}``.
     "MixRefusal": 1,
+    "SplitRefused": 1,
     # ``_refusal(status, code, message)`` (services/drukarmy_connection, services/product_variants): returned by
     # helpers as well (``_changed()``), so every call is scanned.
     "_refusal": 2,

@@ -39,6 +39,7 @@ class StlShell(BaseModel):
 class StlInspection(BaseModel):
     sha256: Digest
     components: list[StlShell] = Field(min_length=1, max_length=32)
+    separate: bool = False  # only non-overlapping bounding boxes merit a counted invitation
 
 
 class OrderSplit(BaseModel):
@@ -48,7 +49,8 @@ class OrderSplit(BaseModel):
     product_id: int
     part_id: int
     # None asks to use the product's already named part for this solid.
-    names: list[ComponentName | None] = Field(min_length=2, max_length=32)
+    names: list[Annotated[str, Field(max_length=512)] | None] = Field(min_length=2, max_length=32)
+    previous_sha256: Digest | None = None
 
 
 class OrderSplitResult(BaseModel):

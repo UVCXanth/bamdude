@@ -1,13 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { Loader2, Split } from 'lucide-react';
-import { api, ApiError, type StlComponent } from '../../api/client';
+import { api, ApiError, type OrderStlSplit, type StlComponent } from '../../api/client';
 import { invalidateOrderViews, invalidateProductCatalog, invalidateProductFiles } from '../../utils/queryInvalidation';
 import { Button } from '../Button';
 import { Modal } from '../Modal';
 import { MAX_PARTS, type PartRow } from './assembleForm';
-import type { OrderAssembly } from './orderAssembly';
+import { defaultSplitName, type OrderAssembly } from './orderAssembly';
 
 interface Props {
   source: PartRow;
@@ -24,27 +24,54 @@ export function SplitStlModal({ source, fileId, order, parts, onClose, onSplit }
   const client = useQueryClient();
   const [edits, setEdits] = useState<Record<number, string>>({});
   const [confirmed, setConfirmed] = useState(false);
+  const [nameRequest, setNameRequest] = useState('');
   const scan = useQuery({
     queryKey: ['stl-components', fileId],
     queryFn: ({ signal }) => api.inspectStl(fileId, signal),
     retry: false,
-    // Keep the exact preview a person is naming. A later opening always reads the file anew.
-    staleTime: Infinity,
-    gcTime: 0,
+    staleTime: 0,
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
-  const shells = scan.data?.components ?? [];
-  const existing = source.splitNames ?? {};
-  const stem = source.name.slice(0, -4).slice(0, 95);
-  const names = shells.map(({ index }) => existing[index] ?? edits[index] ?? `${stem} · ${index + 1}`);
+  const shells = scan.isFetching ? [] : scan.data?.components ?? [];
+  const outdated = source.previousSplitSha256 !== undefined;
+  const existing = outdated ? {} : source.splitNames ?? {};
+  const names = shells.map(({ index }) => existing[index] ?? edits[index] ?? source.splitNames?.[index] ??
+    defaultSplitName(source.name, index));
   const trimmed = names.map((name) => name.trim().replace(/\s+/g, ' '));
   const known = new Set(parts.filter((part) => part !== source).map((part) => part.name.toLowerCase()));
   const unique = new Set(trimmed.map((name) => name.toLowerCase()));
-  const invalid = trimmed.some((name, i) =>
+  const invalid = !order && (trimmed.some((name, i) =>
     !name || (existing[shells[i].index] === undefined && /[\\/]/.test(name)) || known.has(name.toLowerCase())) ||
-    unique.size !== trimmed.length;
-  const tooMany = parts.length - 1 + shells.length > MAX_PARTS;
+    unique.size !== trimmed.length);
+  const tooMany = parts.filter((part) => part !== source && (!outdated || part.fileId !== source.fileId)).length +
+    shells.length > MAX_PARTS;
   const open = shells.some((shell) => !shell.closed);
   const canSplit = shells.length > 1 && !open && !tooMany;
+  const body: OrderStlSplit | null = canSplit && order?.projectId !== undefined &&
+    source.partId !== undefined && scan.data ? {
+      project_id: order.projectId,
+      line_id: order.line.line_id,
+      product_id: order.line.product_id,
+      part_id: source.partId,
+      sha256: scan.data.sha256,
+      previous_sha256: source.previousSplitSha256,
+      names: shells.map(({ index }, i) => existing[index] === undefined ? trimmed[i] : null),
+    } : null;
+  const request = body ? JSON.stringify(body) : '';
+  useEffect(() => {
+    const timer = window.setTimeout(() => setNameRequest(request), 250);
+    return () => window.clearTimeout(timer);
+  }, [request]);
+  const check = useQuery({
+    queryKey: ['order-stl-names', fileId, nameRequest],
+    queryFn: ({ signal }) => api.checkOrderStlNames(fileId, JSON.parse(nameRequest) as OrderStlSplit, signal),
+    enabled: !!nameRequest && nameRequest === request,
+    retry: false,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+  });
   const save = useMutation({
     retry: false,
     mutationFn: async () => {
@@ -53,15 +80,8 @@ export function SplitStlModal({ source, fileId, order, parts, onClose, onSplit }
       let ids: number[] | undefined;
       let components: StlComponent[] = shells.map(({ index }, i) => ({ sha256, index, name: trimmed[i] }));
       if (order) {
-        if (order.projectId === undefined || source.partId === undefined) throw new Error();
-        const result = await api.splitOrderStl(fileId, {
-          project_id: order.projectId,
-          line_id: order.line.line_id,
-          product_id: order.line.product_id,
-          part_id: source.partId,
-          sha256,
-          names: shells.map(({ index }, i) => existing[index] === undefined ? trimmed[i] : null),
-        });
+        if (!body) throw new Error();
+        const result = await api.splitOrderStl(fileId, body);
         ids = result.part_ids;
         components = result.components;
         if (ids.length !== shells.length || components.length !== shells.length) throw new Error();
@@ -82,6 +102,10 @@ export function SplitStlModal({ source, fileId, order, parts, onClose, onSplit }
       }
     },
   });
+  const refusal = save.error ?? (nameRequest === request ? check.error : null);
+  const field = refusal instanceof ApiError ? refusal.refs?.component : undefined;
+  const errorText = refusal instanceof ApiError ? refusal.message : t('fileManager.assemble.split.failed');
+  const checked = nameRequest === request && check.isSuccess && !check.isFetching;
   return (
     <Modal
       size="xl"
@@ -90,18 +114,16 @@ export function SplitStlModal({ source, fileId, order, parts, onClose, onSplit }
       onClose={onClose}
       closeDisabled={save.isPending}
       bodyClassName="p-4 space-y-3 text-sm"
-      alert={save.isError && (
+      alert={refusal && field === undefined && (
         <p className="px-4 pb-3 text-sm text-red-300" role="alert">
-          {save.error instanceof ApiError && save.error.status === 409
-            ? t('fileManager.assemble.split.conflict')
-            : t('fileManager.assemble.split.failed')}
+          {errorText}
         </p>
       )}
       footer={
         <>
           <Button variant="secondary" onClick={onClose} disabled={save.isPending}>{t('common.cancel')}</Button>
           {canSplit && (
-            <Button onClick={() => save.mutate()} disabled={save.isPending || invalid || (!!order && !confirmed)}>
+            <Button onClick={() => save.mutate()} disabled={save.isPending || invalid || (!!order && (!confirmed || !checked))}>
               {save.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
               {order ? t('fileManager.assemble.split.kit') : t('fileManager.assemble.split.apply')}
             </Button>
@@ -110,9 +132,9 @@ export function SplitStlModal({ source, fileId, order, parts, onClose, onSplit }
       }
     >
       <p className="break-all font-medium text-white">{source.name}</p>
-      {scan.isPending && <p role="status">{t('common.loading')}</p>}
+      {scan.isFetching && <p role="status">{t('common.loading')}</p>}
       {scan.isError && <p role="alert" className="text-red-300">{t('fileManager.assemble.split.unreadable')}</p>}
-      {scan.isSuccess && shells.length < 2 && <p role="status">{t('fileManager.assemble.split.single')}</p>}
+      {scan.isSuccess && !scan.isFetching && shells.length < 2 && <p role="status">{t('fileManager.assemble.split.single')}</p>}
       {shells.length > 1 && (
         <>
           <p className="text-bambu-gray-light">{t('fileManager.assemble.split.check')}</p>
@@ -129,6 +151,8 @@ export function SplitStlModal({ source, fileId, order, parts, onClose, onSplit }
                 <input
                   className="w-full rounded border border-bambu-dark-tertiary bg-bambu-dark-secondary p-2 text-white"
                   aria-label={t('fileManager.assemble.split.name', { n: i + 1 })}
+                  aria-invalid={field === i || undefined}
+                  aria-describedby={field === i ? `split-name-error-${i}` : undefined}
                   maxLength={100}
                   readOnly={existing[shell.index] !== undefined}
                   disabled={save.isPending || !canSplit}
@@ -139,6 +163,7 @@ export function SplitStlModal({ source, fileId, order, parts, onClose, onSplit }
                     save.reset();
                   }}
                 />
+                {field === i && <p id={`split-name-error-${i}`} role="alert" className="text-red-300">{errorText}</p>}
                 <p className="text-bambu-gray-light">
                   {t('fileManager.assemble.split.dimensions', { size: shell.size.map((v) => +v.toFixed(2)).join(' × ') })}
                 </p>

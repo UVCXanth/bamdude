@@ -27,6 +27,7 @@ export function PrepareProvider({ projectId, active, children }: { projectId: nu
   const canSlice = canAssemble && (preferences.data?.use_slicer_api ?? false);
   const prepare: Prepare = {
     canAssemble,
+    canSplit,
     canSlice,
     assemble: (line, group) => setOpened({ orderCode: groups.data?.order_code ?? '', line, group }),
     slice: setSlicing,

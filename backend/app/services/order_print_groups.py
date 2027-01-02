@@ -123,6 +123,7 @@ class _Order:
     copies: dict[int, dict[int, CopyState]]
     #: product → its linked models by the part they are called as.
     linked: dict[int, dict[int, list[LibraryFile]]]
+    split_sources: dict[int, LibraryFile]
     #: product → what makes its parts.
     makes: dict[int, list[_Makes]]
     #: The ready 3MFs among those files.
@@ -202,6 +203,12 @@ async def _read(db: AsyncSession, ctx: OrderContext, reader: Reader) -> _Order:
         for product_id, by in sets.items()
     }
     linked = await _linked_models(db, ctx, products)
+    split_ids = {int(file_id) for line in ctx.lines for file_id in line.stl_splits or ()}
+    split_sources = (
+        {file.id: file for file in await db.scalars(LibraryFile.active().where(LibraryFile.id.in_(split_ids)))}
+        if split_ids
+        else {}
+    )
     models = {file.id: file for parts in linked.values() for files in parts.values() for file in files}
     models |= {copy.file.id: copy.file for by in copies.values() for copy in by.values() if copy.file is not None}
     plates = {file.id: file for rows in recipes.values() for _plate, file, _recipe in rows}
@@ -216,6 +223,7 @@ async def _read(db: AsyncSession, ctx: OrderContext, reader: Reader) -> _Order:
         theirs=theirs,
         copies=copies,
         linked=linked,
+        split_sources=split_sources,
         # What is sliced of a project the slicer saved joins no product by itself: here nothing waits for that.
         makes={
             product_id: [
@@ -358,6 +366,7 @@ def _line(
                 model = models.get(file.library_file_id)
                 if (
                     file.component
+                    or file.previous_split_sha256
                     or model is None
                     or not model.file_hash
                     or assembly_job.suffix(model.filename) != "stl"
@@ -389,6 +398,31 @@ def _line(
 def _entries(order: _Order, line: ProjectLine, part: ProductPart, figures: PartFigures, left: int) -> list[_Entry]:
     """The part with its files, once for every set of parameters they ask."""
     wanted = (left or figures.per) if line.mode == "parts" else figures.per
+    for file_id, saved in (line.stl_splits or {}).items():
+        if part.id not in saved["parts"]:
+            continue
+        file = order.split_sources.get(int(file_id))
+        if file is None or file.recovery_identity != saved["file"] or assembly_job.suffix(file.filename) != "stl":
+            continue
+        if not order.reader.sees(file):
+            return [_Entry(figures, left, part.print_params, [PrintGroupFile(count=wanted, problem="hidden")])]
+        index = saved["parts"].index(part.id)
+        entry = _Entry(figures, left, part.print_params, models=[file])
+        source = order.of(file, wanted, drukarmy_file=saved.get("drukarmy_file"))
+        if file.file_hash == saved["sha256"] and component_key(saved["sha256"], index) in (part.aliases or ()):
+            source.component = component_for(part, file.file_hash)
+            source.newer = any(
+                copy.newer
+                for copy in order.copies.get(saved.get("drukarmy_file"), {}).values()
+                if copy.file and copy.file.id == file.id
+            )
+        else:
+            source.problem = "split_outdated"
+            source.previous_split_sha256 = saved["sha256"]
+            names = {p.id: p.name for p in order.ctx.parts_by_product[line.product_id]}
+            source.split_names = {i: names[pid] for i, pid in enumerate(saved["parts"]) if pid in names}
+        entry.files.append(source)
+        return [entry]
     theirs = [
         (row, count)
         for row, count in order.theirs
@@ -500,6 +534,8 @@ def _group(order: _Order, line: ProjectLine, number: int, key: tuple, entries: l
             continue
         counts: dict[int, int] = {}
         for entry in entries:
+            if any(model.problem == "split_outdated" for model in entry.files):
+                continue
             part_id = entry.figures.part_id
             made = makes.parts.get(part_id, 0) if entry.keys is None else makes.called(entry.keys)
             if made > 0:

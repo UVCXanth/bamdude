@@ -116,7 +116,9 @@ Guard: `test_order_print_groups.py`, `test_drukarmy_ready_3mf.py`, `test_assembl
 
 ## Splitting an STL changes only the chosen order line
 
-The operator reviews closed, edge-connected solids from the library file before saving the kit. The server rechecks that file by content hash and checks the current order line, product and work state. Each new printed part refers to the source hash and its solid's index. The standard product composition and the PrintArmy take stay as they were. An order that splits the same model again reuses the product's already named parts when their print settings still agree. The order's kit uses the ordinary line counts writer. Assembly lays out copies of each solid on its own plates. Its 3MF record keeps that choice for later re-layout.
+The operator reviews closed, edge-connected solids before saving the kit. The server rechecks the source bytes, the line, the product and the work state. Hash and solid index identify product parts. Their service aliases are kept through catalog edits. An order using the same model can reuse the product's named parts. A person's print settings stay theirs, while inherited settings follow the source.
+
+The ordinary line counts writer records the kit. The line also records the version the operator accepted for that library file. If the file gets new bytes, the line still shows the model and offers to split the new version using the existing names. Confirmation checks the whole kit and reapplies the counts without changing other orders, the standard product kit or the PrintArmy take. Assembly lays out copies of each solid on its own plates and keeps that choice when re-laid out.
 
 ## Taking a DrukArmy request writes its intent first, and nothing is sent twice without reading the person's takes (m331, 2026-12-28)
 

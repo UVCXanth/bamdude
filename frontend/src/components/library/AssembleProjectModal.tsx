@@ -385,6 +385,7 @@ function PartEditor({
       <td role="cell" className="block w-full sm:table-cell sm:w-auto sm:py-2 sm:pr-2 text-sm text-white break-all">
         {part.name}
         {gone && <span className="block text-xs text-red-300">{t('prepare.gone')}</span>}
+        {part.previousSplitSha256 && <span className="block text-xs text-amber-300">{t('prepare.why.split_outdated')}</span>}
         {onSplit && !gone && (
           <button
             type="button"
@@ -393,7 +394,9 @@ function PartEditor({
             aria-label={t('fileManager.assemble.split.inspect', { name: part.name })}
           >
             <Split className="h-3.5 w-3.5" />
-            {componentCount === undefined
+            {part.previousSplitSha256
+              ? t('fileManager.assemble.split.updatedAction')
+              : componentCount === undefined
               ? t('fileManager.assemble.split.action')
               : t('fileManager.assemble.split.offer', { count: componentCount })}
           </button>
@@ -922,7 +925,10 @@ export function AssembleProjectModal({
         ? api.relayoutFile(mode.fileId, toRelayoutRequest(effectiveForm as AssembleForm, slicer.forPresets))
         : api.assembleProject(toRequest(effectiveForm as AssembleForm, slicer.forPresets));
     },
-    onMutate: () => setSubmitError(null),
+    onMutate: async () => {
+      setSubmitError(null);
+      await queryClient.cancelQueries({ queryKey: ['order-stl-offers', order?.projectId] });
+    },
     onSuccess: (job) => {
       setJobId(job.job_id);
       const first = effectiveForm?.targets[0];
@@ -973,21 +979,24 @@ export function AssembleProjectModal({
   const source = splitting === null ? undefined : form?.parts[splitting];
   const canSplit = !relayout && !submit.isPending && (!order || (order.projectId !== undefined && order.line.mode === 'product'));
   const stlSources = Array.from(new Set((form?.parts ?? []).flatMap((part) =>
-    !part.component && part.fileId !== undefined && /\.stl$/i.test(part.name) ? [part.fileId] : [],
+    !part.component && !part.previousSplitSha256 && part.fileId !== undefined && /\.stl$/i.test(part.name) ? [part.fileId] : [],
   )));
   const offers = useQuery({
     queryKey: ['order-stl-offers', order?.projectId, stlSources],
     enabled: phase === 'form' && canSplit && order !== null && stlSources.length > 0,
     retry: false,
-    gcTime: 0,
-    staleTime: Infinity,
+    staleTime: 0,
     queryFn: async ({ signal }) => {
-      const counts: Record<number, number> = {};
+      const counts: Record<number, number | null> = {};
       // The worker also serves assembly jobs. Inspect one file at a time.
       for (const id of stlSources) {
+        signal.throwIfAborted();
         try {
-          const { components } = await api.inspectStl(id, signal);
-          if (components.length > 1 && components.every(({ closed }) => closed)) counts[id] = components.length;
+          const report = await api.inspectStlOffer(id, signal);
+          if (report === null) counts[id] = null;
+          else if (report.components.length > 1 && report.components.every(({ closed }) => closed)) {
+            counts[id] = report.separate ? report.components.length : null;
+          }
         } catch {
           signal.throwIfAborted();
         }
@@ -1191,8 +1200,10 @@ export function AssembleProjectModal({
                   index={index}
                   gone={order !== null && isGone(order, part)}
                   onChange={(next) => setPart(index, next)}
-                  onSplit={canSplit && !part.component && /\.stl$/i.test(part.name) ? () => setSplitting(index) : undefined}
-                  componentCount={part.fileId === undefined ? undefined : offers.data?.[part.fileId]}
+                  onSplit={canSplit && !part.component && part.fileId !== undefined && /\.stl$/i.test(part.name) &&
+                    (!order || part.previousSplitSha256 || offers.data?.[part.fileId] !== undefined)
+                    ? () => setSplitting(index) : undefined}
+                  componentCount={part.fileId === undefined ? undefined : offers.data?.[part.fileId] ?? undefined}
                   onRemove={order && form.parts.length > 1 ? () => removePart(index) : undefined}
                 />
               ))}
@@ -1364,7 +1375,7 @@ export function AssembleProjectModal({
         <Button variant="secondary" onClick={onClose} disabled={submit.isPending}>
           {t('common.cancel')}
         </Button>
-        <Button variant="primary" onClick={() => submit.mutate()} disabled={issues.length > 0 || !allPresetsListed || printerUnusable || reachUnknown || submit.isPending}>
+        <Button variant="primary" onClick={() => submit.mutate()} disabled={issues.length > 0 || !allPresetsListed || printerUnusable || reachUnknown || submit.isPending || form.parts.some((part) => part.previousSplitSha256)}>
           {submit.isPending && <Loader2 className="w-4 h-4 mr-1 animate-spin" />}
           {relayout ? t('fileManager.assemble.relayoutSubmit') : t('fileManager.assemble.submit')}
         </Button>
@@ -1402,6 +1413,10 @@ export function AssembleProjectModal({
           parts={form.parts}
           onClose={() => setSplitting(null)}
           onSplit={(rows) => {
+            if (source.previousSplitSha256) {
+              onClose();
+              return;
+            }
             update((current) => ({
               ...current,
               parts: current.parts.flatMap((part, i) => i === splitting ? rows : part),
