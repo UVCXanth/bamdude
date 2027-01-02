@@ -1,0 +1,48 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { render } from '../../utils';
+import { ApiError, api, type ParcelRule } from '../../../api/client';
+import { ParcelProfiles } from '../../../components/stock/ParcelProfiles';
+
+vi.mock('../../../contexts/AuthContext', async (original) => ({
+  ...await original<typeof import('../../../contexts/AuthContext')>(),
+  useAuth: () => ({ user: { id: 7 } }),
+}));
+
+const waybill = '20450000000001';
+const carrier: ParcelRule = {
+  kind: 'nova_poshta', copies: 1, per_place: true, sheet: '101', grid: true, landscape: false, destination: 'PDF',
+};
+const profiles = [{ name: 'Desk', rules: [carrier] }];
+
+function open(configured: boolean) {
+  vi.spyOn(api, 'parcelProfiles').mockResolvedValue({ profiles, configured });
+  render(<ParcelProfiles id={42} waybill={waybill} />);
+  fireEvent.click(screen.getByText('Print profiles'));
+}
+
+afterEach(() => vi.restoreAllMocks());
+
+describe('Parcel profiles', () => {
+  it('omits the carrier without a key and preserves its saved rules when adding PrintArmy', async () => {
+    const save = vi.spyOn(api, 'saveParcelProfiles').mockResolvedValue({ profiles, configured: false });
+    open(false);
+    const add = await screen.findByRole('button', { name: /PrintArmy/ });
+    expect(screen.queryByText(/Nova Poshta/)).not.toBeInTheDocument();
+    fireEvent.click(add);
+    fireEvent.click(screen.getByRole('button', { name: 'Save as default' }));
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+    expect(save.mock.calls[0][0][0].rules.map(r => r.kind)).toEqual(['nova_poshta', 'drukarmy']);
+  });
+
+  it('exports only the selected place and displays the reason a label does not fit', async () => {
+    const request = vi.spyOn(api, 'parcelSheet').mockRejectedValue(new ApiError('Choose a larger sheet.', 422));
+    open(true);
+    fireEvent.change(await screen.findByLabelText(/Place ·/), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText('Paper'), { target: { value: 'A4' } });
+    fireEvent.change(screen.getByLabelText('Copies'), { target: { value: '3' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Choose a larger sheet.');
+    expect(request).toHaveBeenCalledExactlyOnceWith(42, { ...carrier, sheet: 'A4', copies: 3 }, waybill, 2);
+  });
+});

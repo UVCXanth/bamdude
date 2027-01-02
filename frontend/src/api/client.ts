@@ -795,9 +795,12 @@ async function refreshAccessToken(): Promise<boolean> {
  * the stored token failed for good an hour into a session until something else refreshed
  * it. Order attachments and product documents both read through it (E9 R07).
  */
-export async function fetchAuthorizedBlob(url: string): Promise<Blob> {
+export async function fetchAuthorizedBlob(url: string, payload?: object): Promise<Blob> {
   if (authToken && isTokenNearExpiry()) await refreshAccessToken();
-  const send = () => fetch(url, { headers: authToken ? { Authorization: `Bearer ${authToken}` } : {} });
+  const send = () => fetch(url, {
+    headers: { ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}), ...(payload ? { 'Content-Type': 'application/json' } : {}) },
+    ...(payload ? { method: 'POST', body: JSON.stringify(payload) } : {}),
+  });
   let response = await send();
   if (response.status === 401 && (await refreshAccessToken())) response = await send();
   if (!response.ok) {
@@ -14465,6 +14468,17 @@ export interface NpCreate {
   expected_uah: string;
 }
 
+export interface ParcelRule {
+  kind: 'drukarmy' | 'nova_poshta';
+  copies: number;
+  per_place: boolean;
+  sheet: '101' | 'A4' | 'A3';
+  landscape: boolean;
+  grid: boolean;
+  destination: string;
+}
+export interface ParcelProfile { name: string; rules: ParcelRule[] }
+
 export interface NpBooking {
   issue_id: number;
   operation: string;
@@ -14481,6 +14495,12 @@ export const api = {
     request<void>(`/nova-poshta/issues/${id}/release`, { method: 'POST', body: JSON.stringify({ operation, confirmed }) }),
   retryNpBooking: (id: number, operation: string) =>
     request<NpBooking>(`/nova-poshta/issues/${id}/retry`, { method: 'POST', body: JSON.stringify({ operation }) }),
+  parcelProfiles: () => request<{ profiles: ParcelProfile[]; configured: boolean }>('/nova-poshta/profiles'),
+  saveParcelProfiles: (profiles: ParcelProfile[]) => request<{ profiles: ParcelProfile[]; configured: boolean }>('/nova-poshta/profiles', {
+    method: 'PUT', body: JSON.stringify({ profiles }),
+  }),
+  parcelSheet: (id: number, rule: ParcelRule, waybill: string, place?: number) =>
+    fetchAuthorizedBlob(`${API_BASE}/nova-poshta/issues/${id}/sheet.pdf`, { rule, waybill, place }),
   npMarkings: (id: number) => request<{ id: number; place: number; version: number }[]>(`/nova-poshta/issues/${id}/markings`),
   obtainMarkings: (id: number, operation: string) => request(`/nova-poshta/issues/${id}/markings?operation=${encodeURIComponent(operation)}`, { method: 'POST' }),
   marking: (id: number, place: number) => fetchAuthorizedBlob(`${API_BASE}/nova-poshta/issues/${id}/markings/${place}.pdf`),
