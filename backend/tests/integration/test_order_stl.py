@@ -33,10 +33,10 @@ async def example(shop: Shop):  # noqa: F811
 
 async def test_split_is_local_to_a_line_and_components_have_their_own_yield(shop: Shop):  # noqa: F811
     file, body = await example(shop)
-    other, _ = await shop.order_of(shop.product, 5)
+    other, other_line = await shop.order_of(shop.product, 5)
     await shop.db.commit()
     async with AsyncSession(shop.db.bind) as db:
-        ids = await split_line(db, body, file.id, ALL, None)
+        ids = [part.id for part in await split_line(db, body, file.id, ALL, None)]
         await db.commit()
     async with AsyncSession(shop.db.bind) as db:
         lines = (await print_groups(db, shop.order.id, ALL)).lines
@@ -48,8 +48,12 @@ async def test_split_is_local_to_a_line_and_components_have_their_own_yield(shop
             assert row.files[0].component.index == i and row.files[0].library_file_id == file.id
         untouched = (await print_groups(db, other.id, ALL)).lines
         assert [p.name for g in untouched[0].groups for p in g.parts] == ["body"]
+        assert untouched[0].groups[0].parts[0].files[0].split_names == {0: "Case", 1: "Cap"}
         with pytest.raises(HTTPException):
             await split_line(db, body, file.id, ALL, None)
+    async with AsyncSession(shop.db.bind) as db, db.begin():
+        follow = body.model_copy(update={"project_id": other.id, "line_id": other_line.id, "names": [None, None]})
+        assert [part.id for part in await split_line(db, follow, file.id, ALL, None)] == ids
     await shop.sliced({"Case": 4, "Cap": 3})
     assert any(recipe.yield_by_part == dict(zip(ids, [4, 3], strict=True)) for _, _, recipe in await shop.recipes())
 

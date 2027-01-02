@@ -27,7 +27,7 @@ def conflict() -> HTTPException:
     return HTTPException(409, "The source, part names or order no longer allow this split")
 
 
-async def split_line(db: AsyncSession, body: OrderSplit, file_id: int, reader: Reader, actor) -> list[int]:
+async def split_line(db: AsyncSession, body: OrderSplit, file_id: int, reader: Reader, actor) -> list[ProductPart]:
     await product_gate.product_gate(db, [body.product_id])
     await order_fulfilment.lock_orders(db, [body.project_id])
     ctx = await load_order_context(db, body.project_id)
@@ -80,17 +80,15 @@ async def split_line(db: AsyncSession, body: OrderSplit, file_id: int, reader: R
     known = part_index(parts)
     last = max(p.sort_order for p in parts)
     chosen = []
-    names = [" ".join(name.split()) for name in body.names]
-    keys = [name_key(canonicalize(name, names)) for name in names]
-    if len(set(keys)) != len(keys) or any(not key for key in keys):
-        raise conflict()
-    for i, (name, key) in enumerate(zip(names, keys, strict=True)):
+    names = [" ".join(name.split()) if name is not None else None for name in body.names]
+    for i, name in enumerate(names):
         alias = component_key(body.sha256, i)
-        if key.startswith("bd-shell-") or key != name_key(name):
-            raise conflict()
         part = known.get(alias)
         if part is None:
-            if key in known:
+            if not name:
+                raise conflict()
+            key = name_key(canonicalize(name, [n for n in names if n is not None]))
+            if not key or key.startswith("bd-shell-") or key != name_key(name) or key in known:
                 raise conflict()
             part = ProductPart(
                 product_id=body.product_id,
@@ -105,7 +103,14 @@ async def split_line(db: AsyncSession, body: OrderSplit, file_id: int, reader: R
                 print_params=without_estimate(params),
             )
             db.add(part)
-        elif part.kind != "printed" or part.ignored or part.name_key != key or part.qty_per_unit:
+            known[key] = part
+        elif (
+            part.kind != "printed"
+            or part.ignored
+            or part.qty_per_unit
+            or (name is not None and name != part.name)
+            or without_estimate(part.print_params) != without_estimate(params)
+        ):
             raise conflict()
         chosen.append(part)
     await db.flush()
@@ -125,4 +130,4 @@ async def split_line(db: AsyncSession, body: OrderSplit, file_id: int, reader: R
     if not await line_counts.write(db, edits, actor=actor):
         raise conflict()
     part_images.mark_changed(db, [body.product_id])
-    return [p.id for p in chosen]
+    return chosen

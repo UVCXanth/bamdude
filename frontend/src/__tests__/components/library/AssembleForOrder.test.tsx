@@ -156,7 +156,12 @@ describe('the window of an order’s group', () => {
       ),
       http.post('/api/v1/library/files/20/stl-components/order', async ({ request }) => {
         split(await request.json());
-        return HttpResponse.json({ part_ids: [8, 9] });
+        return HttpResponse.json({
+          part_ids: [8, 9], components: [
+            { sha256, index: 0, name: 'lid · 1' },
+            { sha256, index: 1, name: 'Short cover' },
+          ],
+        });
       }),
     );
     const order = { ...from(), projectId: 24 };
@@ -184,6 +189,41 @@ describe('the window of an order’s group', () => {
       { file_id: 20, part_id: 8, quantity: 8, component: { sha256, index: 0, name: 'lid · 1' } },
       { file_id: 20, part_id: 9, quantity: 8, component: { sha256, index: 1, name: 'Short cover' } },
     ]);
+  });
+
+  it('reuses named parts on the next order of the same product', async () => {
+    const sha256 = 'a'.repeat(64);
+    const bodies: unknown[] = [];
+    server.use(
+      http.get('/api/v1/library/files/20/stl-components', () =>
+        HttpResponse.json({ sha256, components: [0, 1].map((index) => ({
+          index, size: [10, 10, 10], faces: 12, closed: true, preview: 'iVBORw0KGgo=',
+        })) }),
+      ),
+      http.post('/api/v1/library/files/20/stl-components/order', async ({ request }) => {
+        bodies.push(await request.json());
+        return HttpResponse.json({
+          part_ids: [8, 9], components: [
+            { sha256, index: 0, name: 'Case' },
+            { sha256, index: 1, name: 'Short cover' },
+          ],
+        });
+      }),
+    );
+    const old = groupPart(2, 'lid', { files: [groupFile(20, {
+      name: 'lid.stl', split_names: { 0: 'Case', 1: 'Short cover' },
+    })] });
+    open({ ...from([old]), projectId: 24 });
+    await formOpen();
+    fireEvent.click(screen.getByRole('button', { name: 'Split STL · lid.stl' }));
+    const name = await screen.findByRole('textbox', { name: 'Name of part 2' });
+    expect(name).toHaveValue('Short cover');
+    expect(name).toHaveAttribute('readonly');
+    fireEvent.click(screen.getByRole('checkbox', { name: /Change only this line/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Update this kit' }));
+    await screen.findByTestId('assemble-part-1');
+    expect(bodies).toEqual([expect.objectContaining({ names: [null, null] })]);
+    expect(part(1)).toHaveTextContent('Short cover');
   });
 
   it('opens filled: title, kits, rows, parameters', async () => {

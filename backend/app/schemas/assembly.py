@@ -24,7 +24,8 @@ Digest = Annotated[str, Field(pattern="^[0-9a-f]{64}$")]
 class AssemblyComponent(BaseModel):
     sha256: Digest
     index: int = Field(ge=0, lt=32)
-    name: ComponentName
+    # A bound component displays the product part's current name, including catalog edits.
+    name: str = Field(min_length=1, max_length=512)
 
 
 class StlShell(BaseModel):
@@ -46,7 +47,13 @@ class OrderSplit(BaseModel):
     line_id: int
     product_id: int
     part_id: int
-    names: list[ComponentName] = Field(min_length=2, max_length=32)
+    # None asks to use the product's already named part for this solid.
+    names: list[ComponentName | None] = Field(min_length=2, max_length=32)
+
+
+class OrderSplitResult(BaseModel):
+    part_ids: list[int]
+    components: list[AssemblyComponent]
 
 
 class AssemblyPart(BaseModel):

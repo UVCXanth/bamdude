@@ -346,11 +346,28 @@ def _line(
     parts = {part.id: part for part in order.ctx.parts_by_product.get(line.product_id, ())}
     asked: dict[tuple, list[_Entry]] = {}
     no_model: list[int] = []
+    split_names: dict[str, dict[int, str]] = {}
+    index = part_index(parts.values())
     for figures in kit:
         entries = _entries(order, line, parts[figures.part_id], figures, lacking(figures, queued))
         if not entries:
             no_model.append(figures.part_id)
         for entry in entries:
+            models = {file.id: file for file in entry.models}
+            for file in entry.files:
+                model = models.get(file.library_file_id)
+                if (
+                    file.component
+                    or model is None
+                    or not model.file_hash
+                    or assembly_job.suffix(model.filename) != "stl"
+                ):
+                    continue
+                if model.file_hash not in split_names:
+                    split_names[model.file_hash] = {
+                        i: bound.name for i in range(32) if (bound := index.get(component_key(model.file_hash, i)))
+                    }
+                file.split_names = split_names[model.file_hash] or None
             asked.setdefault(asks(entry.said, with_materials=line.material is None), []).append(entry)
     product = order.ctx.products_by_id[line.product_id]
     groups = [_group(order, line, number, key, entries) for number, (key, entries) in enumerate(asked.items(), start=1)]

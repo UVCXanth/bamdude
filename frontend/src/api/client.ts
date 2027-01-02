@@ -4136,6 +4136,7 @@ export type PrintGroupState = 'no_plate' | 'assembled' | 'sliced';
 /** A model a part is assembled of; `null` for its number and name – this person may not see it, or it is not here. */
 export interface PrintGroupFile {
   component?: StlComponent | null;
+  split_names?: Record<number, string> | null;
   library_file_id: number | null;
   name: string | null;
   /** `DrukArmyOrderFile.id`, of a file DrukArmy gave. */
@@ -20024,8 +20025,8 @@ export const api = {
     product_id: number;
     part_id: number;
     sha256: string;
-    names: string[];
-  }) => request<{ part_ids: number[] }>(`/library/files/${fileId}/stl-components/order`, {
+    names: (string | null)[];
+  }) => request<{ part_ids: number[]; components: StlComponent[] }>(`/library/files/${fileId}/stl-components/order`, {
     method: 'POST', body: JSON.stringify(body),
   }),
   assembleProject: (body: AssemblyRequest) =>

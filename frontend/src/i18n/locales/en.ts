@@ -10004,7 +10004,8 @@ export default {
       split: {
         action: 'Split STL',
         inspect: 'Split STL · {{name}}',
-        offer: 'Split STL into {{count}} parts',
+        offer_one: 'Split STL into {{count}} part',
+        offer_other: 'Split STL into {{count}} parts',
         apply: 'Use separate parts',
         kit: 'Update this kit',
         single: 'This STL contains one connected mesh. There is nothing to split.',
@@ -10012,6 +10013,7 @@ export default {
         unreadable: 'Could not inspect this STL. Check that the file is available and contains at most 32 shells.',
         check: 'Check each part before splitting. Nested shells and moving joints may need to stay together.',
         separatePlates: 'Each part will be laid out on its own plates.',
+        existingNames: 'Parts already named in this product keep their names.',
         name: 'Name of part {{n}}',
         dimensions: '{{size}} mm',
         invalid: 'Use a different name for each part. Names cannot be empty or contain a slash or backslash.',

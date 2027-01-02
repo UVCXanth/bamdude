@@ -11,7 +11,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import String, cast, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -35,10 +35,13 @@ from backend.app.models.user import User
 from backend.app.schemas.assembly import (
     MAX_COPIES,
     MAX_SOURCE_BYTES,
+    AssemblyComponent,
     AssemblyRecordResponse,
     AssemblyRequest,
+    ComponentName,
     NozzleReach,
     OrderSplit,
+    OrderSplitResult,
     PrinterInfo,
     RelayoutRequest,
     StlInspection,
@@ -64,6 +67,10 @@ _CAD_TYPES = assembly_job.CAD_FORMATS
 _DELETE_GATE = require_ownership_permission(Permission.LIBRARY_DELETE_ALL, Permission.LIBRARY_DELETE_OWN)
 #: Assembling for an order names its product: a caller who could read it there.
 _PRODUCT_GATE = require_any_permission(Permission.ORDERS_READ, Permission.PRODUCTS_READ)
+_COMPONENT_NAME = TypeAdapter(ComponentName)
+_ORDER_SPLIT_GATE = require_permission(
+    Permission.LIBRARY_UPLOAD, Permission.ORDERS_READ, Permission.ORDERS_UPDATE, Permission.PRODUCTS_UPDATE
+)
 
 
 def _proof(file: LibraryFile):
@@ -100,8 +107,11 @@ async def _object_names(db: AsyncSession, body: AssemblyRequest, files: list[Lib
         if selected is not None:
             if assembly_job.suffix(file.filename) != "stl" or selected.sha256 != file.file_hash:
                 raise HTTPException(409, {"code": "source_changed"})
-            if body.product_id is None and asked.part_id is None and selected.name.strip():
-                names.append(selected.name.strip())
+            if body.product_id is None and asked.part_id is None:
+                try:
+                    names.append(_COMPONENT_NAME.validate_python(selected.name.strip()))
+                except ValidationError:
+                    raise HTTPException(422, "Cannot inspect this STL") from None
                 continue
         if selected != bound or (selected and part is None):
             raise HTTPException(409, {"code": "source_changed"})
@@ -169,17 +179,14 @@ async def inspect_components(
     return report
 
 
-@router.post("/files/{file_id}/stl-components/order")
+@router.post("/files/{file_id}/stl-components/order", response_model=OrderSplitResult)
 async def split_order_part(
     file_id: int,
     body: OrderSplit,
     request: Request,
     db: AsyncSession = Depends(get_db),
-    user: User | None = Depends(
-        require_permission(
-            Permission.LIBRARY_UPLOAD, Permission.ORDERS_READ, Permission.ORDERS_UPDATE, Permission.PRODUCTS_UPDATE
-        )
-    ),
+    user: User | None = Depends(_ORDER_SPLIT_GATE),
+    creds: RequestCredentials = Depends(request_credentials),
 ):
     from backend.app.services import line_config, line_counts, order_stl, product_gate
     from backend.app.services.finished_stock import FinishedStockError
@@ -191,13 +198,14 @@ async def split_order_part(
         raise HTTPException(409, {"code": "source_changed"})
     if len(body.names) != len(report.components) or not all(shell.closed for shell in report.components):
         raise HTTPException(422, "Cannot inspect this STL")
+    await creds.check(_ORDER_SPLIT_GATE)
     reader = Reader(
         user_id=actor.id if actor else None,
         sees=lambda row: file_name_visible(row, actor, scope),
         sees_all=scope == "all",
     )
     try:
-        ids = await order_stl.split_line(db, body, file_id, reader, actor)
+        parts = await order_stl.split_line(db, body, file_id, reader, actor)
     except (
         product_gate.ProductBusy,
         line_counts.LineNotChangeable,
@@ -206,7 +214,12 @@ async def split_order_part(
         PartStockError,
     ):
         raise order_stl.conflict() from None
-    return {"part_ids": ids}
+    return OrderSplitResult(
+        part_ids=[part.id for part in parts],
+        components=[
+            AssemblyComponent(sha256=body.sha256, index=index, name=part.name) for index, part in enumerate(parts)
+        ],
+    )
 
 
 @router.post("/assemble", status_code=202)

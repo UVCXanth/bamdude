@@ -20,6 +20,7 @@ class PrintGroupFile(BaseModel):
     #: None beside every problem but the two of a STEP file.
     library_file_id: int | None = None
     component: AssemblyComponent | None = None
+    split_names: dict[int, str] | None = None  # existing part names of an unsplit STL, by component index
     #: None when the reader may not know it.
     name: str | None = None
     #: ``drukarmy_files.id``, of a file DrukArmy gave.

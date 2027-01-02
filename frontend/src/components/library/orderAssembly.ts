@@ -29,6 +29,7 @@ function rowsOf(part: PrintGroupPart, line: LinePrintGroups, kits: number): Part
       fileId: file.library_file_id,
       name: file.component?.name ?? file.name ?? part.name,
       ...(file.component ? { component: file.component } : {}),
+      ...(file.split_names ? { splitNames: file.split_names } : {}),
       quantity: Math.max(1, line.mode === 'parts' ? file.count : file.count * kits),
       fill: false,
       orientation: 'as_is',
