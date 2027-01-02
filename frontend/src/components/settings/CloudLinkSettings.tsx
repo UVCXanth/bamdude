@@ -592,7 +592,7 @@ export function CloudLinkSettings() {
               <p className="text-sm text-bambu-gray italic">{t('cloudLink.publish.empty')}</p>
             ) : (
               <>
-                {places && (
+                {places && (places.total.of !== 0 || places.total.taken > 0) && (
                   <p className="text-sm text-white">
                     {t('cloudLink.places.summary', {
                       total: placeCount(places.total),

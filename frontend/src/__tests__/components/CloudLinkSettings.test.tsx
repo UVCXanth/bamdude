@@ -474,6 +474,22 @@ describe('CloudLinkSettings', () => {
       expect(screen.getByText(`One place comes free at ${when}.`)).toBeInTheDocument();
     });
 
+    it('does not count where the package gives no place yet', async () => {
+      const none = { taken: 0, of: 0 };
+      mockStatus(
+        {
+          ...pairedStatus,
+          published_printer_ids: [1],
+          places: { total: none, farm: none, frees_at: null },
+          printer_slots: { 1: 'not_begun' },
+        },
+        [printer(1, 'Alpha')],
+      );
+      render(<CloudLinkSettings />);
+      expect(await screen.findByText('Waits until you open the farm')).toBeInTheDocument();
+      expect(screen.queryByText(/Places taken/)).not.toBeInTheDocument();
+    });
+
     it('keeps quiet about places the portal does not count', async () => {
       mockStatus(pairedStatus, [printer(1, 'Alpha')]);
       render(<CloudLinkSettings />);
