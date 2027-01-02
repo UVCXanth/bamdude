@@ -449,6 +449,9 @@ class TestTheSender:
             sender.start()
             try:
                 settled = await _wait_for(db_session, job.id, {"printed", "failed"})
+                # Let the lane finish checking for its next job. Cancelling that query
+                # can invalidate the test's shared SQLite connection before _fresh.
+                assert await sender.quiesce_for_restore(timeout=5)
             finally:
                 await sender.stop()
         assert (settled.status, settled.error) == ("printed", None)
