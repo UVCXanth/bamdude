@@ -20,10 +20,11 @@ from __future__ import annotations
 import base64
 import io
 import logging
+import struct
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.api.routes.labels import _resolve_deeplink_base
@@ -66,6 +67,7 @@ from backend.app.services.label_dispatch import (
 from backend.app.services.label_gate import draw, warning_headers
 from backend.app.services.label_printers import brother_ql_media
 from backend.app.services.label_printers.brother_ql import DEFAULT_PORT
+from backend.app.services.label_reclaim import PARCEL_UNCONFIRMED
 from backend.app.services.label_template import fitting_ids
 
 logger = logging.getLogger(__name__)
@@ -452,7 +454,18 @@ async def cancel_job(
         raise HTTPException(404, f"Label job {job_id} not found")
     if job.status != "queued":
         raise HTTPException(409, f"job {job_id} is already {job.status} and can no longer be cancelled")
-    await db.delete(job)
+    if job.parcel_token:
+        # Retain the operation key so a repeated POST cannot revive a cancelled label.
+        cancelled = await db.scalar(
+            update(LabelJob)
+            .where(LabelJob.id == job_id, LabelJob.status == "queued")
+            .values(status="cancelled", image_png=b"")
+            .returning(LabelJob.id)
+        )
+        if cancelled is None:
+            raise HTTPException(409, "Check the previous print operation.")
+    else:
+        await db.delete(job)
     await db.commit()
 
 
@@ -551,7 +564,11 @@ async def poll(
 
     barcode = report.cassette.barcode if report.cassette else None
     cassette = await resolve_cassette(db, barcode)
-    device = await upsert_device(db, report, cassette=cassette)
+    try:
+        device = await upsert_device(db, report, cassette=cassette)
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), "Retry-After": str(DISABLED_BACKOFF_SECONDS)}
+        raise
 
     # ⚠️ A device nobody adopted still gets a 204 rather than a 403. "Alive and
     # waiting for approval" has to be distinguishable from "gone", and the way
@@ -571,11 +588,17 @@ async def poll(
         return Response(status_code=204, headers={"Retry-After": str(POLL_INTERVAL_SECONDS)})
 
     response.headers["Retry-After"] = "0"
+    if job.parcel_token:
+        # The PDF renderer rounds out to whole pixels. Report the actual PNG dimensions.
+        width_px, height_px = struct.unpack(">II", job.image_png[16:24])
+    else:
+        width_px = round(job.width_mm * device_dots_per_mm(device))
+        height_px = round(job.height_mm * device_dots_per_mm(device))
     return LabelJobHandout(
         job_id=job.id,
         image_png=base64.b64encode(job.image_png).decode("ascii"),
-        width_px=round(job.width_mm * device_dots_per_mm(device)),
-        height_px=round(job.height_mm * device_dots_per_mm(device)),
+        width_px=width_px,
+        height_px=height_px,
         width_mm=job.width_mm,
         height_mm=job.height_mm,
         copies=job.copies,
@@ -614,6 +637,22 @@ async def report_result(
     ).scalar_one_or_none()
     if job is None:
         raise HTTPException(404, f"Label job {job_id} not found")
+
+    if job.parcel_token:
+        allowed = LabelJob.status == "claimed"
+        if body.ok:
+            allowed = allowed | ((LabelJob.status == "failed") & (LabelJob.error == PARCEL_UNCONFIRMED))
+        await db.execute(
+            update(LabelJob)
+            .where(LabelJob.id == job_id, LabelJob.device_id == device.id, allowed)
+            .values(
+                status="printed" if body.ok else "failed",
+                image_png=b"",
+                error=None if body.ok else "parcel_driver_failed",
+            )
+        )
+        await db.commit()
+        return
 
     # ⚠️ A report on a job that is no longer claimed is accepted quietly rather
     # than refused. The sweeper may have requeued it while the bridge was

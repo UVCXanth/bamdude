@@ -80,7 +80,7 @@ def split(places: int, waybill: str) -> None:
         document.close()
 
 
-def compose(width, height, slack, grid, indices, source_pages):
+def compose(width, height, slack, grid, indices, source_pages, dpi=None):
     """Place PDF pages as form XObjects. All coordinates are PDF points, with translation only.
 
     ``slack``: how much larger than the paper a label may be. It stays centred, so the paper's edge cuts half of it
@@ -118,7 +118,31 @@ def compose(width, height, slack, grid, indices, source_pages):
                     page.gen_content()
                 finally:
                     page.close()
-            output.save("sheet.pdf")
+            if dpi is None:
+                output.save("sheet.pdf")
+            else:
+                # The Windows driver takes portrait PNGs. Rotate landscape sheets by
+                # a quarter turn at render time, without a second sampling pass.
+                if dpi not in (203, 300):
+                    raise ValueError
+                total = 0
+                for i in range(len(output)):
+                    page = output[i]
+                    try:
+                        bitmap = page.render(
+                            scale=dpi / 72, rotation=90 if width > height else 0, grayscale=True, draw_annots=False
+                        )
+                        try:
+                            path = Path(f"{i}.png")
+                            bitmap.to_pil().save(path, format="PNG")
+                            size = path.stat().st_size
+                            total += size
+                            if size > 8 << 20 or total > 24 << 20:
+                                raise ValueError
+                        finally:
+                            bitmap.close()
+                    finally:
+                        page.close()
         finally:
             for form in forms.values():
                 form.close()

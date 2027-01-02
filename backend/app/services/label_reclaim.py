@@ -23,6 +23,9 @@ from backend.app.models.label_device import LabelDevice, LabelJob
 
 logger = logging.getLogger(__name__)
 
+#: The error of a parcel label whose bridge never said how it went. Such a job is never handed
+#: out again, and only a late success of the same queue settles it.
+PARCEL_UNCONFIRMED = "parcel_unconfirmed"
 #: How long a device may hold a job before we assume it will never report.
 #: Generous on purpose: a printer that is mid-paper-feed is not stuck.
 CLAIM_DEADLINE_SECONDS = 300
@@ -66,13 +69,24 @@ async def reclaim_stale_jobs(db: AsyncSession, *, older_than_seconds: int, max_a
     if not stale:
         return 0
 
-    requeued, failed = [], []
+    requeued, failed, parcels = [], [], []
     for job in stale:
-        if (job.attempts or 0) + 1 > max_attempts:
+        if job.parcel_token:
+            parcels.append(job.id)
+        elif (job.attempts or 0) + 1 > max_attempts:
             failed.append(job.id)
         else:
             requeued.append(job.id)
 
+    if parcels:
+        # A late success and this sweep can race. Never overwrite a result already recorded.
+        result = await db.execute(
+            update(LabelJob)
+            .where(LabelJob.id.in_(parcels), LabelJob.status == "claimed")
+            .values(status="failed", error=PARCEL_UNCONFIRMED, image_png=b"")
+            .returning(LabelJob.id)
+        )
+        parcels = list(result.scalars())
     if requeued:
         await db.execute(
             update(LabelJob)
@@ -88,6 +102,7 @@ async def reclaim_stale_jobs(db: AsyncSession, *, older_than_seconds: int, max_a
         await db.execute(update(LabelJob).where(LabelJob.id.in_(failed)).values(status="failed"))
     await db.commit()
 
+    failed.extend(parcels)
     total = len(requeued) + len(failed)
     logger.info("label job sweep: %d requeued, %d failed", len(requeued), len(failed))
     return total

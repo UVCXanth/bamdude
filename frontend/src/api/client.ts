@@ -11742,6 +11742,8 @@ export interface LabelPictures extends LabelPreview {
 }
 
 /** A label printer attached to somebody's desktop, reached through a bridge. */
+export interface ParcelPrintJob { id: number; state: string; error: string | null }
+
 export interface LabelDevice {
   id: number;
   installation_id: string;
@@ -14495,6 +14497,9 @@ export const api = {
     request<void>(`/nova-poshta/issues/${id}/release`, { method: 'POST', body: JSON.stringify({ operation, confirmed }) }),
   retryNpBooking: (id: number, operation: string) =>
     request<NpBooking>(`/nova-poshta/issues/${id}/retry`, { method: 'POST', body: JSON.stringify({ operation }) }),
+  submitParcel: (id: number, rule: ParcelRule, waybill: string, operation: string, place?: number) =>
+    request<ParcelPrintJob[]>(`/nova-poshta/issues/${id}/print`, { method: 'POST', body: JSON.stringify({ rule, waybill, operation, place }) }),
+  parcelPrintStatus: (operation: string) => request<ParcelPrintJob[]>(`/nova-poshta/print/${operation}`),
   parcelProfiles: () => request<{ profiles: ParcelProfile[]; configured: boolean }>('/nova-poshta/profiles'),
   saveParcelProfiles: (profiles: ParcelProfile[]) => request<{ profiles: ParcelProfile[]; configured: boolean }>('/nova-poshta/profiles', {
     method: 'PUT', body: JSON.stringify({ profiles }),

@@ -116,7 +116,9 @@ async def batch(db, user, issue_id, body: PrintRequest):
     return original, [i for i in indices for _ in range(rule.copies)], source_pages
 
 
-def sheet(rule: Rule, original: bytes, indices: list[int], source_pages: int) -> bytes:
+def sheet(
+    rule: Rule, original: bytes, indices: list[int], source_pages: int, *, dpi: int | None = None
+) -> bytes | list[bytes]:
     width, height = rule.size()
     payload = json.dumps(
         {
@@ -124,6 +126,7 @@ def sheet(rule: Rule, original: bytes, indices: list[int], source_pages: int) ->
             "height": height * mm,
             "slack": SLACK_MM * mm,
             "grid": rule.grid,
+            "dpi": dpi,
             "indices": indices,
             "source_pages": source_pages,
         }
@@ -135,6 +138,25 @@ def sheet(rule: Rule, original: bytes, indices: list[int], source_pages: int) ->
             root = Path(folder)
             (root / "original.pdf").write_bytes(original)
             np_markings.run_pdf_child(root, "sheet", payload)
+            if dpi is not None:
+                files = list(root.glob("*.png"))
+                if not 1 <= len(files) <= len(indices):
+                    raise np_markings.InvalidMarkings
+                images = []
+                total = 0
+                for i in range(len(files)):
+                    path = root / f"{i}.png"
+                    if path.is_symlink() or not path.is_file():
+                        raise np_markings.InvalidMarkings
+                    size = path.stat().st_size
+                    total += size
+                    if size > 8 << 20 or total > 24 << 20:
+                        raise np_markings.InvalidMarkings
+                    data = path.read_bytes()
+                    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                        raise np_markings.InvalidMarkings
+                    images.append(data)
+                return images
             path = root / "sheet.pdf"
             if not path.is_symlink() and path.is_file() and path.stat().st_size <= 24 << 20:
                 data = path.read_bytes()

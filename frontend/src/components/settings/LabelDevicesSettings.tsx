@@ -139,6 +139,8 @@ export function LabelDevicesSettings() {
             <DeviceRow
               key={device.id}
               device={device}
+              newerSlot={rows.some(other => other.id > device.id && other.driver === 'windows-queue'
+                && other.model === device.model && other.installation_id.slice(0, 37) === device.installation_id.slice(0, 37))}
               onEnable={() => update.mutate({ id: device.id, body: { enabled: true } })}
               onDisable={() => update.mutate({ id: device.id, body: { enabled: false } })}
               onForget={() => remove.mutate(device.id)}
@@ -155,6 +157,8 @@ export function LabelDevicesSettings() {
             <DeviceRow
               key={device.id}
               device={device}
+              newerSlot={rows.some(other => other.id > device.id && other.driver === 'windows-queue'
+                && other.model === device.model && other.installation_id.slice(0, 37) === device.installation_id.slice(0, 37))}
               onEnable={() => update.mutate({ id: device.id, body: { enabled: true } })}
               onDisable={() => update.mutate({ id: device.id, body: { enabled: false } })}
               onForget={() => remove.mutate(device.id)}
@@ -173,7 +177,7 @@ export function LabelDevicesSettings() {
           busy={update.isPending || remove.isPending}
         />
       )}
-      {enabled && <CassetteCatalogue devices={bridged} />}
+      {enabled && <CassetteCatalogue devices={bridged.filter(d => d.driver !== 'windows-queue')} />}
       {enabled && <RecentJobs />}
     </div>
   );
@@ -181,11 +185,13 @@ export function LabelDevicesSettings() {
 
 function DeviceRow({
   device,
+  newerSlot,
   onEnable,
   onDisable,
   onForget,
   busy,
 }: {
+  newerSlot: boolean;
   device: LabelDevice;
   onEnable: () => void;
   onDisable: () => void;
@@ -218,6 +224,11 @@ function DeviceRow({
           </div>
           {/* The id is how somebody matches this row to the machine in front of
               them — the bridge shows the same string in its own window. */}
+          {device.driver === 'windows-queue' && <p className="mt-1 text-xs text-bambu-green">
+            {t('desktop.slot', { suffix: device.installation_id.slice(-6), paper: device.cassette_barcode,
+              dpi: Math.round(device.dots_per_mm * 25.4) })}
+            {newerSlot && <span className="block text-amber-400">{t('desktop.previous')}</span>}
+          </p>}
           <code className="block text-xs text-bambu-gray break-all mt-1">{device.installation_id}</code>
         </div>
         <div className="flex items-center gap-1 shrink-0">
@@ -647,12 +658,13 @@ function RecentJobs() {
       {rows.map((job: LabelJob) => (
         <div key={job.id} className="flex items-center justify-between text-xs bg-bambu-dark rounded px-2 py-1.5">
           <span className="text-bambu-gray truncate">
-            #{job.id} · {t(`labelDevices.status.${job.status}`, job.status)}
+            #{job.id} · {job.status === 'cancelled' ? t('desktop.cancelled') : t(`labelDevices.status.${job.status}`, job.status)}
             {job.spool_id !== null && ` · ${t('labelDevices.forSpool', { id: job.spool_id })}`}
             {job.project_id !== null && ` · ${t('labelDevices.forOrder', { id: job.project_id })}`}
             {/* The device's own words, not a paraphrase — it is the only
                 diagnosis there is. */}
-            {job.error && ` – ${job.error}`}
+            {job.error && ` – ${job.error === 'parcel_unconfirmed' ? t('desktop.unconfirmed')
+              : job.error === 'parcel_driver_failed' ? t('desktop.failed') : job.error}`}
           </span>
           {job.status === 'queued' && (
             <button type="button" className="text-bambu-gray" onClick={() => cancel.mutate(job.id)}>
