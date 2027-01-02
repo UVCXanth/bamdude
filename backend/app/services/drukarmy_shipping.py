@@ -14,7 +14,8 @@ from datetime import datetime, timedelta
 from typing import Literal
 
 _TRACKING = re.compile(r"[A-Za-z0-9]+")
-_SPACING = str.maketrans("", "", " -.")
+NP_SEPARATORS = " -."
+_SPACING = str.maketrans("", "", NP_SEPARATORS)
 #: How far DrukArmy's clock may stand from ours. What was there before a sending was read before it.
 _CLOCKS = timedelta(minutes=5)
 

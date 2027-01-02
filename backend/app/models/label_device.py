@@ -86,6 +86,7 @@ class LabelJob(Base):
     #: operator previewed, even if the spool is renamed or the design moved in
     #: between — the queue can sit for hours on a desktop that is switched off.
     image_png: Mapped[bytes] = mapped_column(LargeBinary)
+    parcel_issue_id: Mapped[int | None] = mapped_column(Integer, index=True)
     parcel_token: Mapped[str | None] = mapped_column(String(48), unique=True, index=True)
     status: Mapped[str] = mapped_column(String(16), default="queued", index=True)
     attempts: Mapped[int] = mapped_column(Integer, default=0)

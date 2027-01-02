@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from backend.app.core.auth import SECRET_KEY
@@ -56,6 +56,16 @@ def _credential_id(credential):
     # A fresh Fernet nonce must not change the identity of the same saved key.
     secret = hmac.digest(SECRET_KEY.encode(), b"bamdude:np-booking:v1", "sha256")
     return hmac.digest(secret, np._key(credential).encode(), "sha256").hex()
+
+
+def matches_note():
+    """SQL counterpart to the NP comparison in stock_issues.update."""
+    from backend.app.services.drukarmy_shipping import NP_SEPARATORS
+
+    number = StockIssue.waybill
+    for separator in NP_SEPARATORS:
+        number = func.replace(number, separator, "")
+    return NpBooking.waybill == number
 
 
 async def locked(db, issue_id):

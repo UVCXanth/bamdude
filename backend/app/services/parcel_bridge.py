@@ -84,6 +84,7 @@ async def submit(db, user, issue_id, body):
             LabelJob(
                 device_id=device.id,
                 created_by=owner,
+                parcel_issue_id=issue_id,
                 parcel_token=f"{body.operation}:{index}",
                 width_mm=width,
                 height_mm=height,

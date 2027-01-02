@@ -980,6 +980,7 @@
   "No MakerWorld metadata for this library file": "Немає метаданих MakerWorld для цього файлу бібліотеки",
   "No markdown description in folder": "У теці немає опису markdown",
   "No marking for this place.": "Для цього місця немає маркування.",
+  "No matching tracking response. Previous status retained.": "Нова пошта не повернула даних для цієї ТТН. Попередній статус збережено.",
   "No measurement of a sheet may be more than {} mm.": "Жоден розмір аркуша не може перевищувати {} мм.",
   "No model provider registered for source_type {}": "Для source_type {} не зареєстровано постачальника моделей",
   "No object IDs provided": "Не передано ID об'єктів",

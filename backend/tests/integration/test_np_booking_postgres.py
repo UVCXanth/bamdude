@@ -6,7 +6,12 @@ from sqlalchemy import event, select
 import backend.app.main  # noqa: F401
 from backend.app.core import database, db_dialect
 from backend.app.models.stock_issue import StockIssue
-from backend.tests.integration.test_np_booking import attach, create, parcel  # noqa: F401
+from backend.tests.integration.test_np_booking import (  # noqa: F401
+    attach,
+    create,
+    parcel,
+    test_tracking_and_expense as tracking_and_expense,
+)
 from backend.tests.integration.test_printer_status_batch_postgres import test_engine  # noqa: F401
 
 pytestmark = [pytest.mark.integration, pytest.mark.slow, pytest.mark.asyncio]
@@ -27,3 +32,10 @@ async def test_note_not_locked_during_carrier_call(test_engine, parcel, monkeypa
     assert result.status_code == (409 if outcome == "refused" else 200)
     if outcome == "unknown":
         assert (await attach(parcel, parcel.op["operation"])).status_code == 200
+
+
+async def test_the_next_waybill_to_track_is_found_on_postgres(test_engine, parcel, monkeypatch):  # noqa: F811
+    """The pass picks it by what stands in a JSON column and by the number without its separators."""
+    monkeypatch.setattr(db_dialect, "is_postgres", lambda: True)
+    assert test_engine.dialect.name == "postgresql"
+    await tracking_and_expense(parcel, monkeypatch)

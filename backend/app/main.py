@@ -14664,7 +14664,9 @@ async def _application_lifespan(app: FastAPI):
 
     drukarmy_unpack.runtime.start()  # the ready 3MFs no order has the parts of yet, at once and after every load
     from backend.app.services.drukarmy_sync import sync_runtime as drukarmy_sync_runtime
+    from backend.app.services.np_tracking import tracking_runtime
 
+    tracking_runtime.start()
     drukarmy_sync_runtime.start()  # the first round in five minutes
     # The slot weight sender (G03 §W) may own its Spoolman retry task and passes from now on.
     from backend.app.services import slot_filament_weight
@@ -15117,7 +15119,9 @@ async def _application_lifespan(app: FastAPI):
 
     await drukarmy_videos.stop()
     from backend.app.services.drukarmy_sync import sync_runtime as drukarmy_sync_runtime
+    from backend.app.services.np_tracking import tracking_runtime
 
+    await tracking_runtime.stop()
     await drukarmy_sync_runtime.stop()  # for a start that failed; ``lifespan`` has stopped a running one
     from backend.app.services.drukarmy_files import file_runtime as drukarmy_file_runtime
 
@@ -15383,8 +15387,10 @@ async def lifespan(app: FastAPI):
             finally:
                 from backend.app.services.drukarmy_sync import sync_runtime as drukarmy_sync_runtime
                 from backend.app.services.drukarmy_videos import videos as drukarmy_videos
+                from backend.app.services.np_tracking import tracking_runtime
 
                 await drukarmy_videos.stop()  # one that is ready lets its test print go
+                await tracking_runtime.stop()
                 # Before the doors close: a pair of tokens the call under way brings could not be stored any more.
                 await drukarmy_sync_runtime.stop()
                 auth_runtime.close_admission()

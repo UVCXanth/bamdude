@@ -350,7 +350,7 @@ async def test_windows_queues(committing_client, db_session, booking, monkeypatc
     response = await committing_client.post(send, json=request)
     assert response.status_code == 200, response.text
     assert (await committing_client.post(send, json=request)).json() == response.json()
-    assert len((await db_session.scalars(select(LabelJob))).all()) == 1
+    assert (await db_session.scalars(select(LabelJob))).one().parcel_issue_id == row.issue_id
     assert (await poll(1)).status_code == 204
     handout = (await poll(0)).json()
     assert handout["copies"] == 2
@@ -395,6 +395,46 @@ async def test_windows_queues(committing_client, db_session, booking, monkeypatc
             assert (await report(job, ok)).status_code == 204
             assert (await report(job, not ok)).status_code == 204
             await check(job, "printed" if ok else "failed", None if ok else "parcel_driver_failed")
+
+    # With the desktop offline, a correction cancels only the pages still waiting for this note.
+    from backend.app.models.stock_issue import StockIssue
+    from backend.app.services import stock_issues
+
+    request["operation"] = str(uuid4())
+    waiting = (await committing_client.post(send, json=request)).json()[0]["id"]
+    pending = await db_session.get(LabelJob, waiting)
+
+    def other(issue, status):
+        return LabelJob(
+            device_id=pending.device_id,
+            parcel_issue_id=issue,
+            parcel_token=str(uuid4()) if issue else None,
+            image_png=b"keep",
+            status=status,
+            width_mm=101,
+            height_mm=101,
+        )
+
+    note = await db_session.get(StockIssue, row.issue_id)
+    keep = [other(None, "queued"), other(note.id + 1, "queued"), other(note.id, "claimed")]
+    db_session.add_all(keep)
+    await db_session.commit()
+    await stock_issues.update(db_session, note, note="new note", waybill=WAYBILL)
+    assert pending.status == "queued" and pending.image_png
+    await stock_issues.update(db_session, note, waybill=None)
+    assert pending.status == "cancelled" and not pending.image_png
+    await db_session.rollback()
+    await db_session.refresh(pending)
+    assert pending.status == "queued" and pending.image_png
+    await db_session.refresh(note)
+    await stock_issues.update(db_session, note, waybill="20459999999999")
+    await db_session.commit()
+    await db_session.refresh(pending)
+    assert pending.status == "cancelled" and not pending.image_png
+    for item in keep:
+        await db_session.refresh(item)
+        assert item.image_png == b"keep" and item.status in ("queued", "claimed")
+    assert (await committing_client.post(send, json=request)).json()[0]["state"] == "cancelled"
 
 
 @pytest.mark.parametrize(

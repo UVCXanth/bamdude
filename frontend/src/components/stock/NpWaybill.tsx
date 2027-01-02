@@ -5,6 +5,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../../api/client';
 import { useAuth } from '../../contexts/AuthContext';
 import { ParcelProfiles } from './ParcelProfiles';
+import { Tracking } from './Tracking';
 import { Markings } from './Markings';
 import { Button } from '../Button';
 
@@ -74,6 +75,7 @@ export function NpWaybill({ id, waybill }: { id: number; waybill: string | null 
       </>}
       {query.data?.waybill ? <>
         <p>{t('npBill.linked', { number: query.data.waybill, places: query.data.places })}</p>
+        {open && !query.isError && <Tracking key={`tracking-${query.data.operation}`} booking={query.data} />}
         {open && !query.isError && <Markings key={query.data.operation} booking={query.data} />}
       </> :
         query.isSuccess && !query.data?.release_only && <div className="flex flex-wrap items-center gap-2">
