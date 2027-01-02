@@ -491,6 +491,25 @@ async def test_the_explanation_goes_with_the_operators_resume(db_session, a01, c
     assert _repair_rows(await store.list_issues(db_session, None), a01.printer_id) == []
 
 
+async def test_a_later_pause_is_not_the_repairs(db_session, a01, clock):
+    """#195: the operator resumed the queue, so the repair is over. Whoever pauses the queue after that, the page
+    does not name the old repair again -- until another one pauses it."""
+    from backend.app.api.routes.printer_queues import update_queue
+    from backend.app.schemas.printer_queue import PrinterQueueUpdate
+
+    async def switch(paused):
+        await update_queue(a01.queue_id, PrinterQueueUpdate(is_paused=paused), db=db_session, _=None)
+        return _repair_rows(await store.list_issues(db_session, None), a01.printer_id)
+
+    _, payload = await preview(db_session, a01)
+    await apply(a01, payload)
+    assert await switch(True)  # a second press of Pause takes nothing back
+    assert await switch(False) == []
+    assert await switch(True) == []
+    queue = await db_session.get(PrinterQueue, a01.queue_id)
+    assert queue.paused_by_repair is None
+
+
 async def test_an_unrecorded_release_still_explains_the_pause_and_says_its_result_is_unknown(
     db_session, a01, clock, monkeypatch
 ):
@@ -513,7 +532,8 @@ async def test_an_unrecorded_release_still_explains_the_pause_and_says_its_resul
 
 
 async def _synthetic_attempts(db, printer_id, queue_id, *, count, start, outcome, archive_id=None):
-    """Valid audit pairs of this action for ``printer_id``, ``start`` onwards, a second apart."""
+    """Valid audit pairs of this action for ``printer_id``, ``start`` onwards, a second apart. Returns the last one's
+    number: the repair its paused queue names."""
     for n in range(count):
         nonce = str(uuid4())
         for phase in ("intent", "outcome"):
@@ -535,11 +555,12 @@ async def _synthetic_attempts(db, printer_id, queue_id, *, count, start, outcome
                 )
             )
     await db.commit()
+    return nonce
 
 
 async def test_another_printers_history_never_hides_a_pause_explanation(db_session, a01, printer_factory, test_engine):
-    """RS2-R1: each printer's latest attempt is chosen on its own -- a busy history elsewhere cannot crowd it out,
-    and the read stays a fixed number of statements however long the histories are."""
+    """RS2-R1: each queue names its own repair -- a busy history elsewhere cannot crowd it out, and the read stays a
+    fixed number of statements however long the histories are."""
     _, payload = await preview(db_session, a01)
     assert (await apply(a01, payload))["outcome"] == "applied"
     other = await printer_factory()
@@ -547,7 +568,10 @@ async def test_another_printers_history_never_hides_a_pause_explanation(db_sessi
     db_session.add(queue)
     await db_session.flush()
     later = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=1)
-    await _synthetic_attempts(db_session, other.id, queue.id, count=60, start=later, outcome="not_applied_changed")
+    queue.paused_by_repair = await _synthetic_attempts(
+        db_session, other.id, queue.id, count=60, start=later, outcome="not_applied_changed"
+    )
+    await db_session.commit()
     statements = []
 
     def count(_conn, _cursor, statement, *_args):
@@ -562,7 +586,7 @@ async def test_another_printers_history_never_hides_a_pause_explanation(db_sessi
     shown = {r["printer_id"]: r for r in page["issues"] if r["kind"] == "repair"}
     assert set(shown) == {a01.printer_id, other.id}, page
     assert shown[a01.printer_id]["last_repair"]["outcome"] == "applied"
-    assert len(statements) <= 3, statements  # the candidates' EXISTS, the latest intents, their outcomes
+    assert len(statements) <= 2, statements  # the repairs the queues name, and their outcomes
 
 
 async def test_the_latest_of_several_attempts_is_shown_with_its_own_outcome(db_session, a01):

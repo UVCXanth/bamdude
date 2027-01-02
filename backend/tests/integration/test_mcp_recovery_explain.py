@@ -317,10 +317,10 @@ async def test_recovery_informational_kinds_have_no_action_or_token(
         monkeypatch.setattr(dispatch_stall_tracker, "snapshot", lambda _: (episode,))
         target = item.id
     else:
-        q.is_paused = True
+        q.is_paused, q.paused_by_repair = True, str(uuid4())
         db_session.add(
             PrintStateRecoveryAction(
-                id=str(uuid4()),
+                id=q.paused_by_repair,
                 actor="test",
                 actor_label="test",
                 printer_id=p.id,

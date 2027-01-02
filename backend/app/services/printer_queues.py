@@ -188,6 +188,7 @@ async def _adopt_orphan(db: AsyncSession, row: PrinterQueue, printer_id: int) ->
     row.printer_id = printer_id
     row.status = "idle"
     row.is_paused = False
+    row.paused_by_repair = None
     row.last_activity_at = None
     row.current_item_id = None
     row.pending_count = 0

@@ -758,35 +758,18 @@ def _episode_issue(key, episode, item) -> dict:
 
 
 async def _last_repairs(db, printer_ids: list[int]) -> dict[int, dict]:
-    """Each printer's latest in-memory repair and how it ended: why its queue may be paused (R8.6, A26).
+    """The in-memory repair each printer's queue is paused by now, and how it ended (R8.6, A26).
 
-    Two bounded reads for the page: each printer's own latest intent -- ranked per printer, so another printer's
-    longer history can never crowd it out -- then their outcomes by their own ids.
+    The queue names its repair itself (``paused_by_repair``), so a pause of any other origin has none here (#195).
+    Two bounded reads for the page: those repairs by their own numbers, then their outcomes by theirs.
     """
     if not printer_ids:
         return {}
-    ranked = (
-        select(
-            PrintStateRecoveryAction.id.label("id"),
-            func.row_number()
-            .over(
-                partition_by=PrintStateRecoveryAction.printer_id,
-                order_by=(PrintStateRecoveryAction.created_at.desc(), PrintStateRecoveryAction.id.desc()),
-            )
-            .label("rank"),
-        )
-        .where(
-            PrintStateRecoveryAction.printer_id.in_(printer_ids),
-            PrintStateRecoveryAction.action == RUNTIME_ACTION,
-            PrintStateRecoveryAction.result["phase"].as_string() == "intent",
-        )
-        .subquery()
-    )
     rows = (
         await db.scalars(
-            select(PrintStateRecoveryAction).where(
-                PrintStateRecoveryAction.id.in_(select(ranked.c.id).where(ranked.c.rank == 1))
-            )
+            select(PrintStateRecoveryAction)
+            .join(PrinterQueue, PrinterQueue.paused_by_repair == PrintStateRecoveryAction.id)
+            .where(PrinterQueue.printer_id.in_(printer_ids), PrinterQueue.is_paused.is_(True))
         )
     ).all()
     latest = {row.printer_id: row for row in rows if isinstance(row.result, dict)}
@@ -918,17 +901,12 @@ async def list_issues_page(
         PrintArchive.extra_data["bamdude_terminal_effects"]["swap_change_table"]["stage"].as_string() == "owed",
         PrintArchive.deleted_at.is_(None),
     )
-    # A queue an in-memory repair paused stays explained while it is paused, whether or not the run is still held
-    # (RS-R3): its last release attempt is read from the audit. A queue never touched by one has no such row.
+    # A queue an in-memory repair paused stays explained until it is resumed, whether or not the run is still held
+    # (RS-R3): that release attempt is read from the audit. A pause of any other origin has no such row (#195).
     paused_by_repair = select(PrinterQueue.printer_id, literal("repair"), literal(0)).where(
         PrinterQueue.printer_id.in_(pids),
         PrinterQueue.is_paused.is_(True),
-        select(PrintStateRecoveryAction.id)
-        .where(
-            PrintStateRecoveryAction.printer_id == PrinterQueue.printer_id,
-            PrintStateRecoveryAction.action == RUNTIME_ACTION,
-        )
-        .exists(),
+        PrinterQueue.paused_by_repair.is_not(None),
     )
     # A pending row its printer's armed plate gate still waits on: an earlier Retry put it back in the queue and
     # every plate answer refuses (spec plate-gate-owner-requeue B1). A printing header's current row is already an
@@ -1830,6 +1808,7 @@ async def _apply_runtime(session_factory, payload, actor, actor_label, recheck):
             )
             # The flag only: the queue's status says what the printer is doing and is not ours to change.
             queues[key[0]].is_paused = True
+            queues[key[0]].paused_by_repair = nonce
             db.add(_audit_row(nonce, actor, actor_label, key, queue_id, archive_id, input_hash, intent))
             await db.commit()
         logger.info("operator print-state recovery action=%s printer=%s phase=intent queue_paused=1", nonce, key[0])

@@ -219,6 +219,8 @@ async def update_queue(
     # the next dispatch (and new-item adds) are gated.
     if data.is_paused is not None:
         queue.is_paused = data.is_paused
+        if not data.is_paused:
+            queue.paused_by_repair = None
         queue.last_activity_at = datetime.now(timezone.utc)
 
     # Orthogonal to everything above: only auto-queue ROUTING consults it, so

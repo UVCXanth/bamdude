@@ -31,6 +31,10 @@ class PrinterQueue(Base):
     # items can't be added. A queue can be ``status='printing'`` and
     # ``is_paused=True`` simultaneously (pause taken mid-print).
     is_paused: Mapped[bool] = mapped_column(default=False, nullable=False)
+    # Which in-memory repair this pause is from: the number of its intent in ``print_state_recovery_actions``.
+    # Written with the repair's pause and taken off by whatever resumes the queue, so a later pause is never
+    # blamed on it (#195).
+    paused_by_repair: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
     # Activity tracking
     last_activity_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
