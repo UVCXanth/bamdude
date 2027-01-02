@@ -33,8 +33,10 @@ i18n
     supportedLngs: ['en', 'uk'],
 
     detection: {
-      // Order of detection methods
-      order: ['localStorage', 'navigator', 'htmlTag'],
+      // The page's own `lang` is not asked: it says "en" before anything is
+      // known, and an exact "en" goes before the "uk-UA" of a phone that names
+      // no plain "uk".
+      order: ['localStorage', 'navigator'],
       // Key to use in localStorage
       lookupLocalStorage: 'bambutrack_language',
       // Cache user language
